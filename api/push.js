@@ -1,7 +1,7 @@
 // api/push.js — notificações push (Web Push / VAPID) da Nicoly.
 // POST { action, token?, subscription? }
 //   vapid-public-key -> chave pública VAPID (sem login; só a pública)
-//   subscribe        -> só admin: guarda a inscrição push dela no KV
+//   subscribe        -> só admin: guarda a inscrição push dela no banco dela
 //   unsubscribe      -> só admin: remove a inscrição
 //   test             -> só admin: manda uma notificação de teste para ela
 // GET ?action=vapid-public-key -> igual ao POST, sem login.
