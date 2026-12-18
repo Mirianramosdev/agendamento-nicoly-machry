@@ -1,0 +1,15 @@
+{
+  "dependencies": {
+    "@vercel/blob": "^0.27.0",
+    "@vercel/kv": "^3.0.0",
+    "googleapis": "^144.0.0",
+    "web-push": "^4.0.0"
+  },
+  "description": "Sistema de agendamento Nicoly Machry — Transformando unhas em arte! Front público + área privada, back-end serverless na Vercel, bloqueio de horário no servidor.",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "agendamento-nicoly-machry",
+  "private": true,
+  "version": "1.0.0"
+}
