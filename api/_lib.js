@@ -1,15 +1,401 @@
 // api/_lib.js — biblioteca compartilhada das API routes (Vercel Serverless, Node 20).
-// Banco de dados: Vercel KV (Redis gerenciado, persiste entre deploys).
-// NADA é guardado só no navegador da cliente e nada some a cada deploy:
-// agendamentos, clientes, despesas, estoque e configurações vivem no KV.
-// A chave Pix e a senha da admin nunca vão para o código do front-end.
-const { kv } = require('@vercel/kv');
+// Banco de dados: Neon Postgres PRÓPRIO da Nicoly (banco gratuito
+// agendamento-nicoly-machry-db, conectado pela variável DATABASE_URL na
+// Vercel). Não é compartilhado com nenhum outro site: as chaves são
+// simples, sem prefixo. NADA é guardado só no navegador da cliente e
+// nada some a cada deploy: agendamentos, clientes, despesas, estoque e
+// configurações vivem nesse banco. A chave Pix e a senha da admin
+// nunca vão para o código do front-end.
 const crypto = require('crypto');
+
+// ---- Armazenamento: interface "kv" sobre Postgres (Neon) ----
+// O restante do sistema fala com um objeto kv no estilo Redis
+// (get/set nx+ex, hash, set, list, zset, incr...). Aqui embaixo isso
+// vira uma tabela só, criada sozinha na primeira chamada:
+//   kv_store(key text PRIMARY KEY, value jsonb, expires_at timestamptz)
+// value é um envelope { t: 'string'|'hash'|'set'|'list'|'zset', v: ... }.
+// Atomicidade onde importa: SET NX (bloqueio de horário) é
+// INSERT ... ON CONFLICT DO NOTHING/UPDATE-só-se-expirado RETURNING, e
+// INCR/DECR (contador de usos do cupom) é um upsert atômico no banco —
+// duas clientes ao mesmo tempo não pegam o mesmo horário nem furam o
+// limite do cupom. Expiração é respeitada em toda leitura (sessão da
+// admin expira de verdade).
+// Testes locais: sem DATABASE_URL e com KV_MOCK=memory, usa um mapa em
+// memória com a mesma interface (test/smoke.js). Em produção, sem
+// DATABASE_URL a chamada falha com explicação — nunca grava em memória
+// fingindo que salvou.
+const DATABASE_URL = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+const KV_MOCK_MEMORY = !DATABASE_URL && process.env.KV_MOCK === 'memory';
+const memoryStore = new Map(); // só para testes locais
+let sqlClient = null;
+let tableReady = null;
+function getSql() {
+  if (!DATABASE_URL)
+    throw new Error('DATABASE_URL não configurada: conecte o banco Neon agendamento-nicoly-machry-db ao projeto na Vercel.');
+  if (!sqlClient) {
+    const { neon } = require('@neondatabase/serverless');
+    sqlClient = neon(DATABASE_URL);
+  }
+  return sqlClient;
+}
+async function query(texto, params) {
+  const sql = getSql();
+  if (!tableReady) {
+    tableReady = (async () => {
+      await sql.query('CREATE TABLE IF NOT EXISTS kv_store (key text PRIMARY KEY, value jsonb NOT NULL, expires_at timestamptz)');
+      await sql.query('CREATE INDEX IF NOT EXISTS kv_store_expires_idx ON kv_store (expires_at)');
+    })().catch((e) => { tableReady = null; throw e; });
+  }
+  await tableReady;
+  return sql.query(texto, params || []);
+}
+const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+const envelope = (t, v) => ({ t, v: clone(v) });
+const expirado = (expiresAt) => !!(expiresAt && new Date(expiresAt).getTime() <= Date.now());
+async function readRow(key) {
+  key = String(key);
+  if (KV_MOCK_MEMORY) {
+    const row = memoryStore.get(key);
+    if (!row) return null;
+    if (expirado(row.expiresAt)) { memoryStore.delete(key); return null; }
+    return { value: clone(row.value), expiresAt: row.expiresAt || null };
+  }
+  const rows = await query(
+    'SELECT value, expires_at FROM kv_store WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())',
+    [key]
+  );
+  if (!rows.length) return null;
+  const value = typeof rows[0].value === 'string' ? JSON.parse(rows[0].value) : rows[0].value;
+  return { value, expiresAt: rows[0].expires_at || null };
+}
+async function writeRow(key, value, expiresAt) {
+  key = String(key);
+  if (KV_MOCK_MEMORY) {
+    memoryStore.set(key, { value: clone(value), expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null });
+    return;
+  }
+  await query(
+    'INSERT INTO kv_store (key, value, expires_at) VALUES ($1, $2::jsonb, $3) ' +
+    'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at',
+    [key, JSON.stringify(value), expiresAt ? new Date(expiresAt).toISOString() : null]
+  );
+}
+// Lê o envelope conferindo o tipo (chave de outro tipo = erro, como no Redis).
+async function readEnv(key, tipo) {
+  const row = await readRow(key);
+  if (!row) return null;
+  if (tipo && row.value.t !== tipo) throw new Error('WRONGTYPE: a chave ' + key + ' não é do tipo ' + tipo);
+  return row;
+}
+const colecaoVazia = (v) => (Array.isArray(v) ? v.length === 0 : v && typeof v === 'object' ? Object.keys(v).length === 0 : false);
+async function saveEnv(key, tipo, v, expiresAt) {
+  if (colecaoVazia(v)) { await kv.del(key); return; } // coleção vazia apaga a chave, como no Redis
+  await writeRow(key, envelope(tipo, v), expiresAt || null);
+}
+function expiryFromOpts(opts, atual) {
+  const o = opts || {};
+  if (o.keepttl) return atual || null;
+  if (o.ex !== undefined) return new Date(Date.now() + Number(o.ex) * 1000);
+  if (o.px !== undefined) return new Date(Date.now() + Number(o.px));
+  if (o.exat !== undefined) return new Date(Number(o.exat) * 1000);
+  if (o.pxat !== undefined) return new Date(Number(o.pxat));
+  return null;
+}
+const placeholders = (inicio, qtd) => Array.from({ length: qtd }, (_, i) => '$' + (inicio + i)).join(', ');
+
+const kv = {
+  async get(key) {
+    const row = await readEnv(key, 'string');
+    return row ? clone(row.value.v) : null;
+  },
+  async set(key, value, opts) {
+    key = String(key);
+    const o = opts || {};
+    const env = envelope('string', value === undefined ? null : value);
+    if (KV_MOCK_MEMORY) {
+      const atual = await readRow(key);
+      if (o.nx && atual) return null;
+      if (o.xx && !atual) return null;
+      await writeRow(key, env, expiryFromOpts(o, atual && atual.expiresAt));
+      return 'OK';
+    }
+    if (o.xx) {
+      const rows = await query(
+        'UPDATE kv_store SET value = $2::jsonb, expires_at = ' + (o.keepttl ? 'expires_at' : '$3') +
+        ' WHERE key = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING key',
+        o.keepttl ? [key, JSON.stringify(env)] : [key, JSON.stringify(env), expiryFromOpts(o) ? expiryFromOpts(o).toISOString() : null]
+      );
+      return rows.length ? 'OK' : null;
+    }
+    const expiresAt = expiryFromOpts(o);
+    // nx: só grava se a chave não existir ou já tiver expirado (atômico).
+    const conflito = o.nx
+      ? 'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at ' +
+        'WHERE kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= now()'
+      : 'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at';
+    const rows = await query(
+      'INSERT INTO kv_store (key, value, expires_at) VALUES ($1, $2::jsonb, $3) ' + conflito + ' RETURNING key',
+      [key, JSON.stringify(env), expiresAt ? expiresAt.toISOString() : null]
+    );
+    return rows.length ? 'OK' : null;
+  },
+  async del(...keys) {
+    keys = keys.flat().map(String);
+    if (!keys.length) return 0;
+    if (KV_MOCK_MEMORY) {
+      let n = 0;
+      for (const k of keys) { if (await readRow(k)) n++; memoryStore.delete(k); }
+      return n;
+    }
+    const rows = await query('DELETE FROM kv_store WHERE key IN (' + placeholders(1, keys.length) + ') RETURNING key', keys);
+    return rows.length;
+  },
+  async exists(...keys) {
+    keys = keys.flat().map(String);
+    if (!keys.length) return 0;
+    if (KV_MOCK_MEMORY) {
+      let n = 0;
+      for (const k of keys) if (await readRow(k)) n++;
+      return n;
+    }
+    const rows = await query(
+      'SELECT count(*)::int AS n FROM kv_store WHERE key IN (' + placeholders(1, keys.length) + ') AND (expires_at IS NULL OR expires_at > now())',
+      keys
+    );
+    return Number(rows[0].n) || 0;
+  },
+  async expire(key, segundos) { return kv.pexpire(key, Number(segundos) * 1000); },
+  async pexpire(key, ms) {
+    key = String(key);
+    const quando = new Date(Date.now() + Number(ms));
+    if (KV_MOCK_MEMORY) {
+      const row = await readRow(key);
+      if (!row) return 0;
+      await writeRow(key, row.value, quando);
+      return 1;
+    }
+    const rows = await query(
+      'UPDATE kv_store SET expires_at = $2 WHERE key = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING key',
+      [key, quando.toISOString()]
+    );
+    return rows.length ? 1 : 0;
+  },
+  async ttl(key) { const ms = await kv.pttl(key); return ms < 0 ? ms : Math.ceil(ms / 1000); },
+  async pttl(key) {
+    const row = await readRow(key);
+    if (!row) return -2;
+    if (!row.expiresAt) return -1;
+    return Math.max(0, new Date(row.expiresAt).getTime() - Date.now());
+  },
+  async type(key) {
+    const row = await readRow(key);
+    return row ? row.value.t : 'none';
+  },
+  async incr(key) { return kv.incrby(key, 1); },
+  async decr(key) { return kv.incrby(key, -1); },
+  async incrby(key, delta) {
+    key = String(key);
+    delta = Number(delta) || 0;
+    if (KV_MOCK_MEMORY) {
+      const row = await readEnv(key, 'string');
+      const atual = row ? Number(row.value.v) || 0 : 0;
+      const novo = atual + delta;
+      await writeRow(key, envelope('string', novo), row ? row.expiresAt : null);
+      return novo;
+    }
+    // Upsert atômico: expirado recomeça do delta; vivo soma no banco.
+    const rows = await query(
+      'INSERT INTO kv_store (key, value, expires_at) VALUES ($1, jsonb_build_object(\'t\', \'string\', \'v\', $2::numeric), NULL) ' +
+      'ON CONFLICT (key) DO UPDATE SET ' +
+      'value = jsonb_build_object(\'t\', \'string\', \'v\', CASE WHEN kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= now() THEN $2::numeric ELSE COALESCE((kv_store.value->>\'v\')::numeric, 0) + $2::numeric END), ' +
+      'expires_at = CASE WHEN kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= now() THEN NULL ELSE kv_store.expires_at END ' +
+      'RETURNING (value->>\'v\')::numeric AS n',
+      [key, delta]
+    );
+    return Number(rows[0].n);
+  },
+  async decrby(key, delta) { return kv.incrby(key, -(Number(delta) || 0)); },
+  async incrbyfloat(key, delta) { return kv.incrby(key, Number(delta) || 0); },
+  // ---- hash ----
+  async hset(key, obj, valor) {
+    key = String(key);
+    const campos = typeof obj === 'string' ? { [obj]: valor } : { ...(obj || {}) };
+    const antes = (await kv.hgetall(key)) || {};
+    const adicionados = Object.keys(campos).filter((c) => !(c in antes)).length;
+    if (KV_MOCK_MEMORY) {
+      const row = await readEnv(key, 'hash');
+      await saveEnv(key, 'hash', { ...(row ? row.value.v : {}), ...campos }, row ? row.expiresAt : null);
+      return adicionados;
+    }
+    // Merge atômico no banco: campos novos entram sem apagar os outros.
+    await query(
+      'INSERT INTO kv_store (key, value, expires_at) VALUES ($1, $2::jsonb, NULL) ' +
+      'ON CONFLICT (key) DO UPDATE SET ' +
+      'value = jsonb_build_object(\'t\', \'hash\', \'v\', CASE WHEN (kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= now()) OR kv_store.value->>\'t\' <> \'hash\' THEN EXCLUDED.value->\'v\' ELSE (kv_store.value->\'v\') || (EXCLUDED.value->\'v\') END), ' +
+      'expires_at = CASE WHEN kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= now() THEN NULL ELSE kv_store.expires_at END',
+      [key, JSON.stringify(envelope('hash', campos))]
+    );
+    return adicionados;
+  },
+  async hget(key, campo) {
+    const todos = await kv.hgetall(key);
+    return todos && campo in todos ? todos[campo] : null;
+  },
+  async hgetall(key) {
+    const row = await readEnv(key, 'hash');
+    return row ? clone(row.value.v) : null;
+  },
+  async hdel(key, ...campos) {
+    campos = campos.flat().map(String);
+    const row = await readEnv(key, 'hash');
+    if (!row) return 0;
+    const hash = { ...row.value.v };
+    let n = 0;
+    for (const c of campos) if (c in hash) { delete hash[c]; n++; }
+    if (n) await saveEnv(key, 'hash', hash, row.expiresAt);
+    return n;
+  },
+  // ---- set ----
+  async sadd(key, ...membros) {
+    key = String(key);
+    membros = [...new Set(membros.flat())];
+    const antes = await kv.smembers(key);
+    const adicionados = membros.filter((m) => !antes.includes(m)).length;
+    if (KV_MOCK_MEMORY) {
+      const row = await readEnv(key, 'set');
+      const lista = row ? [...row.value.v] : [];
+      for (const m of membros) if (!lista.includes(m)) lista.push(m);
+      await saveEnv(key, 'set', lista, row ? row.expiresAt : null);
+      return adicionados;
+    }
+    // União atômica no banco: ids de reservas não se perdem em paralelo.
+    await query(
+      'INSERT INTO kv_store (key, value, expires_at) VALUES ($1, $2::jsonb, NULL) ' +
+      'ON CONFLICT (key) DO UPDATE SET ' +
+      'value = jsonb_build_object(\'t\', \'set\', \'v\', CASE WHEN (kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= now()) OR kv_store.value->>\'t\' <> \'set\' THEN EXCLUDED.value->\'v\' ELSE (SELECT COALESCE(jsonb_agg(DISTINCT e), \'[]\'::jsonb) FROM jsonb_array_elements((kv_store.value->\'v\') || (EXCLUDED.value->\'v\')) AS e) END), ' +
+      'expires_at = CASE WHEN kv_store.expires_at IS NOT NULL AND kv_store.expires_at <= now() THEN NULL ELSE kv_store.expires_at END',
+      [key, JSON.stringify(envelope('set', [...new Set(membros)]))]
+    );
+    return adicionados;
+  },
+  async srem(key, ...membros) {
+    membros = membros.flat();
+    const row = await readEnv(key, 'set');
+    if (!row) return 0;
+    const lista = row.value.v.filter((m) => !membros.includes(m));
+    const removidos = row.value.v.length - lista.length;
+    if (removidos) await saveEnv(key, 'set', lista, row.expiresAt);
+    return removidos;
+  },
+  async smembers(key) {
+    const row = await readEnv(key, 'set');
+    return row ? clone(row.value.v) : [];
+  },
+  async sismember(key, membro) {
+    return (await kv.smembers(key)).includes(membro) ? 1 : 0;
+  },
+  // ---- list ----
+  async lpush(key, ...vals) { return kv._push(key, vals.flat(), true); },
+  async rpush(key, ...vals) { return kv._push(key, vals.flat(), false); },
+  async _push(key, vals, noInicio) {
+    const row = await readEnv(key, 'list');
+    const lista = row ? [...row.value.v] : [];
+    if (noInicio) lista.unshift(...vals); else lista.push(...vals);
+    await saveEnv(key, 'list', lista, row ? row.expiresAt : null);
+    return lista.length;
+  },
+  async lrange(key, ini, fim) {
+    const row = await readEnv(key, 'list');
+    if (!row) return [];
+    const lista = row.value.v;
+    const de = ini < 0 ? Math.max(0, lista.length + ini) : ini;
+    const ate = fim < 0 ? lista.length + fim : Math.min(fim, lista.length - 1);
+    return de > ate ? [] : clone(lista.slice(de, ate + 1));
+  },
+  async llen(key) {
+    const row = await readEnv(key, 'list');
+    return row ? row.value.v.length : 0;
+  },
+  // ---- zset (membro -> score) ----
+  async zadd(key, ...args) {
+    const pares = [];
+    for (const a of args.flat()) {
+      if (a && typeof a === 'object' && 'member' in a) pares.push([String(a.member), Number(a.score) || 0]);
+    }
+    for (let i = 0; i + 1 < args.length; i += 2) {
+      if (typeof args[i] === 'number' || /^-?\d+(\.\d+)?$/.test(String(args[i]))) pares.push([String(args[i + 1]), Number(args[i]) || 0]);
+    }
+    const row = await readEnv(key, 'zset');
+    const z = row ? { ...row.value.v } : {};
+    let adicionados = 0;
+    for (const [membro, score] of pares) { if (!(membro in z)) adicionados++; z[membro] = score; }
+    if (pares.length) await saveEnv(key, 'zset', z, row ? row.expiresAt : null);
+    return adicionados;
+  },
+  async zrange(key, ini, fim, opts) {
+    const row = await readEnv(key, 'zset');
+    if (!row) return [];
+    const ordenado = Object.entries(row.value.v).sort((a, b) => a[1] - b[1] || String(a[0]).localeCompare(String(b[0])));
+    const de = ini < 0 ? Math.max(0, ordenado.length + ini) : ini;
+    const ate = fim < 0 ? ordenado.length + fim : Math.min(fim, ordenado.length - 1);
+    const fatia = de > ate ? [] : ordenado.slice(de, ate + 1);
+    const comScore = opts && (opts.withScores || opts.withscores);
+    return comScore ? fatia.flatMap(([m, s]) => [m, s]) : fatia.map(([m]) => m);
+  },
+  async zrem(key, ...membros) {
+    membros = membros.flat().map(String);
+    const row = await readEnv(key, 'zset');
+    if (!row) return 0;
+    const z = { ...row.value.v };
+    let n = 0;
+    for (const m of membros) if (m in z) { delete z[m]; n++; }
+    if (n) await saveEnv(key, 'zset', z, row.expiresAt);
+    return n;
+  },
+  // ---- listagem de chaves ----
+  async keys(padrao) {
+    const pad = String(padrao || '*');
+    if (KV_MOCK_MEMORY) {
+      const re = new RegExp('^' + pad.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+      const out = [];
+      for (const k of [...memoryStore.keys()]) if (re.test(k) && (await readRow(k))) out.push(k);
+      return out.sort();
+    }
+    const like = pad.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_').replace(/\*/g, '%').replace(/\?/g, '_');
+    const rows = await query(
+      "SELECT key FROM kv_store WHERE key LIKE $1 ESCAPE '\\' AND (expires_at IS NULL OR expires_at > now()) ORDER BY key",
+      [like]
+    );
+    return rows.map((r) => r.key);
+  },
+  async scan(cursor, opts) {
+    // Banco pequeno: devolve tudo de uma vez e cursor 0 (fim).
+    return ['0', await kv.keys((opts && opts.match) || '*')];
+  },
+  async rename(de, para) {
+    de = String(de); para = String(para);
+    if (KV_MOCK_MEMORY) {
+      const row = await readRow(de);
+      if (!row) throw new Error('no such key');
+      memoryStore.delete(para);
+      await writeRow(para, row.value, row.expiresAt);
+      if (de !== para) memoryStore.delete(de);
+      return 'OK';
+    }
+    await query('DELETE FROM kv_store WHERE key = $1', [para]);
+    const rows = await query(
+      'UPDATE kv_store SET key = $2 WHERE key = $1 AND (expires_at IS NULL OR expires_at > now()) RETURNING key',
+      [de, para]
+    );
+    if (!rows.length) throw new Error('no such key');
+    return 'OK';
+  },
+};
 
 // Dias e horários de atendimento editáveis pela Nicoly na área dela
 // (aba "Dias e horários"). A semana padrão é a de sempre: seg a sex
 // 18:30 e 20:00, sábado 14:00, 16:00, 18:00 e 20:00, domingo fechado.
-// Fica guardado na config do KV como texto JSON (schedule /
+// Fica guardado na config do banco como texto JSON (schedule /
 // scheduleExceptions); config antiga sem esses campos usa o padrão,
 // sem perder nada do que já está salvo.
 const DEFAULT_SCHEDULE = {
@@ -33,7 +419,7 @@ const DEFAULT_CONFIG = {
   pixKey: '', // ela preenche na admin; NUNCA escrever a chave aqui no código
   // Pagamento automático (InfinitePay Checkout Integrado): ela cola a
   // InfiniteTag e a chave de API nas Configurações da área dela. A chave
-  // fica só no servidor (KV) e NUNCA é devolvida para navegador nenhum —
+  // fica só no servidor (banco dela) e NUNCA é devolvida para navegador nenhum —
   // nem para a página pública, nem para a admin (lá só aparece "salva").
   infiniteTag: '',
   infiniteApiKey: '',
@@ -44,7 +430,7 @@ const DEFAULT_CONFIG = {
   infiniteUltimoErro: '',
   infiniteUltimoErroEm: '',
   // Pix dentro do site (Mercado Pago): ela cola o access token nas
-  // Configurações da área dela. O token fica só no servidor (KV) e
+  // Configurações da área dela. O token fica só no servidor (banco dela) e
   // NUNCA é devolvido para navegador nenhum — nem para a página
   // pública (que só recebe pixQrAtivo sim/não), nem para a admin
   // (lá só aparece "salvo ••••"). mpPayerEmail é o e-mail do studio
@@ -63,7 +449,7 @@ const DEFAULT_CONFIG = {
   // Cupons de desconto (JSON): lista que a Nicoly cadastra na aba
   // "Cupons" da área dela (ex.: NATAL10 com 10% para agendamentos de
   // 24 e 25/12, divulgado no Instagram). O contador de usos de cada
-  // cupom fica numa chave própria do KV (coupon:uses:<id>) para o
+  // cupom fica numa chave própria do banco (coupon:uses:<id>) para o
   // incremento ser atômico e o limite de usos nunca passar.
   coupons: '[]',
 };
@@ -433,7 +819,7 @@ async function validarCupomParaReserva(cfg, codigoBruto, data, servico) {
   const v = avaliarCupom(cupom, data, await usosDoCupom(cupom), servico);
   return v.ok ? { ok: true, cupom, descontoPercentual: v.descontoPercentual } : { ok: false, error: v.error };
 }
-// Consome um uso do cupom de forma atômica (INCR do Redis): se duas
+// Consome um uso do cupom de forma atômica (INCR no banco): se duas
 // clientes usarem a última vaga ao mesmo tempo, só uma passa — a outra
 // devolve o incremento e a reserva é recusada com explicação.
 async function consumirUsoCupom(cupom) {
@@ -534,7 +920,7 @@ async function listBookings() {
 async function saveBooking(b) { await kv.set('booking:' + b.id, b); await kv.sadd('bookings:ids', b.id); }
 
 // ---- Dias bloqueados pela Nicoly (não atende nesse dia) ----
-// Guardados num conjunto no KV ('blocked:dates'): a API pública só lê,
+// Guardados num conjunto no banco ('blocked:dates'): a API pública só lê,
 // só a admin (com senha) pode bloquear/desbloquear. Bloquear um dia não
 // cancela reservas que já existem nele — só impede novas reservas.
 async function listBlockedDates() {
@@ -560,7 +946,7 @@ async function unblockDate(iso) {
 // ---- Admin: senha com hash (scrypt + salt), sessão com expiração ----
 function hashSenha(senha, salt) { return crypto.scryptSync(String(senha), salt, 64).toString('hex'); }
 // Senha da área dela: criada no primeiro acesso e guardada com hash no
-// KV — OU definida na variável de ambiente ADMIN_PASSWORD (painel da
+// banco dela — OU definida na variável de ambiente ADMIN_PASSWORD (painel da
 // Vercel), se ela preferir. Nunca escrever a senha aqui no código.
 const senhaDoAmbiente = () => String(process.env.ADMIN_PASSWORD || '');
 async function adminHasPassword() { return !!senhaDoAmbiente() || !!(await kv.get('admin:hash')); }
@@ -643,7 +1029,7 @@ async function createCalendarEvent(cfg, booking) {
 // ---- Notificações push (Web Push / VAPID) — só para a Nicoly ----
 // As chaves vivem nas variáveis de ambiente da Vercel (VAPID_PUBLIC_KEY,
 // VAPID_PRIVATE_KEY, VAPID_SUBJECT). A privada nunca entra no código.
-// A inscrição do celular dela fica no KV ('push:subs'). A notificação
+// A inscrição do celular dela fica no banco dela ('push:subs'). A notificação
 // leva só nome, procedimento, dia, horário e pagamento — nunca telefone
 // nem data de nascimento da cliente (LGPD).
 function vapidConfigured() { return !!(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY); }
