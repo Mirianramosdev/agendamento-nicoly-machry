@@ -77,14 +77,20 @@ public/style.css            bordô, creme e dourado
 public/logo.png             logomarca provisória em texto (substituir)
 public/manifest*.json       app instalável (cliente e área dela)
 public/sw.js                service worker + push
-test/smoke.js               testes locais (KV e pagamentos simulados)
+test/smoke.js               testes locais (banco em memória e pagamentos simulados)
 ```
 
-Banco: Vercel KV (agendamentos, clientes, configurações, cupons, despesas,
-estoque). Fotos dos procedimentos: Vercel Blob. Google Agenda e push são
+Banco: **Neon Postgres próprio da Nicoly** — banco gratuito
+`agendamento-nicoly-machry-db`, criado só para este site e conectado pela
+variável `DATABASE_URL` na Vercel (não é compartilhado com nenhum outro
+site; as chaves são simples, sem prefixo). Agendamentos, clientes,
+configurações, cupons, despesas e estoque vivem numa tabela `kv_store`
+criada automaticamente na primeira chamada; o bloqueio de horário
+(SET NX) e o contador de usos do cupom (INCR) são atômicos no banco.
+Fotos dos procedimentos: Vercel Blob. Google Agenda e push são
 opcionais (sem credencial, a reserva continua válida).
 
-Segredos nunca ficam no código: senha da admin (hash no KV, criada no
+Segredos nunca ficam no código: senha da admin (hash no banco dela, criada no
 primeiro acesso — ou variável `ADMIN_PASSWORD`), chave Pix, InfiniteTag +
 chave de API e access token do Mercado Pago são cadastrados por ela no
 dashboard e ficam só no servidor. Ver `.env.example`.
@@ -92,9 +98,9 @@ dashboard e ficam só no servidor. Ver `.env.example`.
 ## Rodar local / testar
 
 ```bash
-node test/smoke.js          # testes sem rede (KV e pagamentos simulados)
-npx serve public            # só o visual (a API precisa da Vercel/KV)
-# ou, com a CLI da Vercel e um KV de desenvolvimento:
+node test/smoke.js          # testes sem rede (banco em memória, pagamentos simulados)
+npx serve public            # só o visual (a API precisa da Vercel/Neon)
+# ou, com a CLI da Vercel e o DATABASE_URL de desenvolvimento:
 vercel dev
 ```
 
@@ -104,8 +110,11 @@ vercel dev
    ícones em `public/icons/`) e trocar o bloco de texto do topo em
    `public/index.html`/`public/admin.html` pela imagem.
 2. **GitHub dela**: criar o repositório e subir esta pasta.
-3. **Vercel dela**: importar o repositório; criar um **KV** e um **Blob**
-   próprios e conectar ao projeto (variáveis entram sozinhas).
+3. **Vercel**: importar o repositório; criar/conectar o banco **Neon
+   Postgres gratuito `agendamento-nicoly-machry-db`** (Storage → Neon;
+   a variável `DATABASE_URL` entra sozinha no projeto). É o banco
+   próprio dela, sem cartão e sem compartilhar com outro site.
+   Criar/conectar um **Blob** para as fotos.
 4. **Senha da área dela**: ela cria no primeiro acesso em `/admin`
    (ou definir `ADMIN_PASSWORD` nas variáveis de ambiente).
 5. **Endereço e horários**: ela confirma em Configurações e em
