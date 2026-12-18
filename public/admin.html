@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#4d0d18">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Área da Nicoly">
+<link rel="manifest" href="/manifest-admin.json">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=1">
+<title>Área da Nicoly — Agendamentos</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="logo logo-placeholder" role="img" aria-label="Nicoly Machry — Transformando unhas em arte!">
+    <span class="logo-nome">Nicoly Machry</span>
+    <span class="logo-slogan">Transformando unhas em arte!</span>
+  </div>
+  <p class="tagline">Área da Nicoly</p>
+  <p class="intro">Só você vê esta página. Saindo daqui, você precisa da senha de novo.</p>
+  <div class="gold-rule" aria-hidden="true"></div>
+</header>
+<main class="wrap">
+  <section class="step" id="login-card">
+    <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Entrar na sua área</h2></div>
+    <p class="step-sub">Sua área privada, com os agendamentos, clientes, finanças e tudo mais.</p>
+    <div id="login-msg"></div>
+    <div id="criar-senha" class="hidden"><p>Primeiro acesso: crie a sua senha (pelo menos 6 caracteres). Guarde bem — só você sabe.</p></div>
+    <label for="senha">Sua senha</label><input id="senha" type="password" autocomplete="current-password">
+    <button id="btn-login">Entrar</button>
+  </section>
+
+  <div id="app" class="hidden">
+    <div class="admin-topbar">
+      <button id="menu-btn" type="button" aria-label="Abrir menu" aria-expanded="false" aria-controls="menu-drawer"><span aria-hidden="true">☰</span> Menu</button>
+      <span class="admin-aba-atual" id="aba-atual">Dashboard</span>
+    </div>
+    <div class="menu-overlay hidden" id="menu-overlay"></div>
+    <nav class="menu-drawer" id="menu-drawer" aria-label="Menu da Área da Nicoly" aria-hidden="true">
+      <div class="menu-drawer-head"><span>Menu</span><button id="menu-fechar" type="button" aria-label="Fechar menu">✕</button></div>
+      <div class="menu-itens">
+        <button data-tab="dashboard" class="active">Dashboard</button>
+        <button data-tab="agenda">Agenda</button>
+        <button data-tab="agendamentos">Agendamentos</button>
+        <button data-tab="horarios">Dias e horários</button>
+        <button data-tab="bloqueados">Dias bloqueados</button>
+        <button data-tab="clientes">Clientes</button>
+        <button data-tab="relatorio">Relatório</button>
+        <button data-tab="financas">Finanças</button>
+        <button data-tab="estoque">Estoque</button>
+        <button data-tab="procedimentos">Procedimentos</button>
+        <button data-tab="cupons">Cupons</button>
+        <button data-tab="config">Configurações</button>
+      </div>
+      <button class="sec menu-sair" id="sair">Sair</button>
+    </nav>
+
+    <section class="step" id="tab-dashboard">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2 id="dash-saudacao">Olá, Nicoly</h2></div>
+      <p class="step-sub" id="dash-data">Carregando o resumo do seu studio…</p>
+      <div class="dash-cards">
+        <div class="dash-card"><span class="dash-card-label">Clientes</span><span class="dash-card-value" id="dash-clientes">—</span></div>
+        <div class="dash-card"><span class="dash-card-label">Agendamentos de hoje</span><span class="dash-card-value" id="dash-hoje">—</span></div>
+        <div class="dash-card"><span class="dash-card-label">Faturamento de hoje</span><span class="dash-card-value" id="dash-fat-hoje">—</span></div>
+        <div class="dash-card"><span class="dash-card-label">Faturamento do mês</span><span class="dash-card-value" id="dash-fat-mes">—</span></div>
+      </div>
+      <p class="step-sub">Faturamento é o que já foi recebido de verdade: sinal pago conta o sinal, integral pago conta o valor com desconto, e pagar no dia só conta depois de pago.</p>
+      <h3>Faturamento — últimos 6 meses</h3>
+      <div class="dash-chart" id="dash-grafico"></div>
+      <h3>Agenda de hoje</h3>
+      <div id="dash-agenda-hoje"><p class="step-sub">Carregando…</p></div>
+    </section>
+
+    <section class="step hidden" id="tab-agenda">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Agenda</h2></div>
+      <p class="step-sub">O mês num relance: toque num dia para ver os agendamentos dele. A lista completa fica na aba Agendamentos.</p>
+      <div class="cal-head"><button class="cal-nav" id="ag-cal-ant" type="button" aria-label="Mês anterior">‹</button><div class="cal-title" id="ag-cal-mes"></div><button class="cal-nav" id="ag-cal-prox" type="button" aria-label="Próximo mês">›</button></div>
+      <div class="cal-grid" id="ag-cal"></div>
+      <p class="cal-legend"><span><span class="dot" style="background:var(--gold-bright)"></span> Tem agendamento</span><span><span class="dot" style="background:#d63384"></span> Aniversário</span><span><span class="dot" style="background:#c62828"></span> Dia bloqueado (✕)</span></p>
+      <h3 id="ag-dia-titulo"></h3>
+      <div id="ag-dia-lista"></div>
+    </section>
+
+    <section class="step hidden" id="tab-agendamentos">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Agendamentos</h2></div>
+      <button id="novo-toggle" type="button">+ Novo agendamento</button>
+      <p id="novo-sucesso" class="okmsg hidden"></p>
+      <div id="form-novo-agendamento" class="hidden">
+        <h3>Adicionar agendamento</h3>
+        <p class="step-sub">Para a cliente que pediu no WhatsApp ou pessoalmente e não sabe usar o site: ela manda os dados pra você e você agenda aqui. O horário fica bloqueado para as outras clientes, como no agendamento feito no site.</p>
+        <label for="novo-svc">Procedimento</label><select id="novo-svc"></select>
+        <label for="novo-data">Data</label><input id="novo-data" type="date">
+        <label for="novo-hora">Horário</label><select id="novo-hora"><option value="">Escolha a data primeiro</option></select>
+        <label for="novo-nome">Nome completo</label><input id="novo-nome" placeholder="Ex.: Maria Silva Santos">
+        <label for="novo-whats">WhatsApp</label><input id="novo-whats" inputmode="tel" placeholder="(65) 99698-4194">
+        <label for="novo-nasc">Data de nascimento</label><input id="novo-nasc" type="date">
+        <label for="novo-pag">Pagamento</label><select id="novo-pag"><option value="pix_sinal">Pix — sinal de 50% (resto no dia)</option><option value="pix_integral">Pix integral (5% de desconto; com cupom, valor final do cupom)</option><option value="cartao_integral">Cartão de crédito (valor cheio, sem desconto)</option><option value="pagar_no_dia">Pagar no dia do procedimento</option></select>
+        <label for="novo-cupom">Cupom de desconto (se a cliente tiver)</label><input id="novo-cupom" placeholder="Ex.: NATAL10" autocomplete="off" autocapitalize="characters">
+        <label><input type="checkbox" id="novo-pago" style="width:auto"> Já foi pago</label><br>
+        <button id="novo-agendar">Agendar</button> <button id="novo-cancelar" class="sec" type="button">Cancelar</button><span id="novo-msg"></span>
+      </div>
+      <label for="mes-agenda">Mês</label>
+      <div class="mes-nav"><button class="cal-nav" id="mes-ant" type="button" aria-label="Mês anterior">‹</button><div class="cal-title" id="mes-agenda-nome"></div><button class="cal-nav" id="mes-prox" type="button" aria-label="Próximo mês">›</button></div>
+      <input id="mes-agenda" type="month">
+      <p class="step-sub" id="agenda-resumo"></p>
+      <h3>Lista de agendamentos</h3>
+      <div id="lista-agenda"></div>
+    </section>
+
+    <section class="step hidden" id="tab-horarios">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Dias e horários</h2></div>
+      <p class="step-sub">Aqui você manda nos seus dias e horários de atendimento. O que você salvar aqui aparece na hora no site das clientes: no topo, embaixo da sua logomarca, e no calendário de agendamento.</p>
+      <h3>Sua semana normal</h3>
+      <p class="step-sub">Para cada dia da semana, escolha <b>Atende</b> ou <b>Não atende</b> e os horários em que as clientes podem agendar. Para tirar um horário, toque no <b>✕</b> dele. Para colocar um horário novo, escolha a hora e toque em <b>Adicionar</b>. No fim, toque em <b>Salvar dias e horários</b>.</p>
+      <div id="horarios-semana"><p class="step-sub">Carregando seus horários…</p></div>
+      <p class="step-sub" id="horarios-resumo"></p>
+      <button id="salvar-horarios">Salvar dias e horários</button><span id="horarios-msg"></span>
+      <h3>Horário especial em um dia específico</h3>
+      <p class="step-sub">Use aqui para um <b>dia específico</b> com horários diferentes da semana normal: escolha a data, coloque todos os horários que você quiser atender naquele dia e salve. Vale <b>só para aquele dia</b>; a semana normal continua igual. Também dá para <b>fechar um dia específico</b> aqui.</p>
+      <label for="exc-data">Dia</label><input id="exc-data" type="date">
+      <label for="exc-tipo">Nesse dia, você vai…</label>
+      <select id="exc-tipo"><option value="abrir">Atender com horários especiais</option><option value="fechar">Fechar (não atender nesse dia)</option></select>
+      <div id="exc-horarios-box">
+        <p class="step-sub">Horários desse dia:</p>
+        <div class="hora-chips" id="exc-chips"></div>
+        <div class="hora-add"><input id="exc-nova-hora" type="time" aria-label="Novo horário do dia especial"><button type="button" class="sec" id="exc-add-hora">Adicionar horário</button></div>
+      </div>
+      <button id="salvar-excecao">Salvar dia especial</button><span id="exc-msg"></span>
+      <h3>Dias especiais salvos</h3>
+      <div id="lista-excecoes"><p class="step-sub">Carregando…</p></div>
+      <p class="step-sub">Se um dia especial também estiver bloqueado na aba <b>Dias bloqueados</b>, o bloqueio ganha: nenhuma cliente consegue agendar nele. Para os horários especiais valerem, desbloqueie o dia lá também.</p>
+    </section>
+
+    <section class="step hidden" id="tab-bloqueados">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Dias bloqueados</h2></div>
+      <p class="step-sub">Quando você não quiser atender num dia específico, bloqueie o dia aqui: nenhuma cliente consegue agendar nesse dia, e ele aparece como indisponível no calendário dela.</p>
+      <p class="step-sub">Toque nos dias do calendário para selecionar — pode marcar vários dias de uma vez. Um ✕ vermelho aparece sobre o dia bloqueado. Depois toque em <b>Bloquear os dias selecionados</b>. Para liberar dias já bloqueados, toque neles e depois em <b>Desbloquear os dias selecionados</b>.</p>
+      <div class="cal-head"><button class="cal-nav" id="bloq-ant" type="button" aria-label="Mês anterior">‹</button><div class="cal-title" id="bloq-mes"></div><button class="cal-nav" id="bloq-prox" type="button" aria-label="Próximo mês">›</button></div>
+      <div class="cal-grid" id="bloq-cal"></div>
+      <p class="cal-legend"><span><span class="dot" style="background:#c62828"></span> Dia bloqueado (✕)</span><span><span class="dot" style="background:var(--bordo)"></span> Dia selecionado</span></p>
+      <p id="bloq-selecionado">Toque nos dias do calendário para selecionar.</p>
+      <button id="bloquear-dia" class="btn-verm hidden">Bloquear os dias selecionados</button>
+      <button id="desbloquear-dia" class="btn-verde hidden">Desbloquear os dias selecionados</button>
+      <span id="bloq-msg"></span>
+      <h3>Bloquear um período</h3>
+      <p class="step-sub">Para bloquear uma semana inteira ou vários dias de uma vez, sem tocar um por um: escolha o primeiro e o último dia do período. Os dias em que você não atende (na aba Dias e horários) não entram, porque já estão fechados.</p>
+      <label for="bloq-de">De</label><input id="bloq-de" type="date">
+      <label for="bloq-ate">Até</label><input id="bloq-ate" type="date">
+      <button id="bloquear-periodo" class="btn-verm">Bloquear este período</button>
+      <button id="desbloquear-periodo" class="btn-verde">Desbloquear este período</button>
+      <span id="bloq-periodo-msg"></span>
+      <h3>Dias bloqueados</h3><div id="lista-bloqueados"></div>
+      <p class="step-sub">Bloquear um dia só impede novas reservas. Se já houver agendamento nesse dia, ele continua valendo — cancele na aba Agendamentos se precisar.</p>
+    </section>
+
+    <section class="step hidden" id="tab-clientes">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Clientes</h2></div>
+      <p class="step-sub">Aqui ficam as suas clientes — cada uma uma só vez, com os dados dela. Os agendamentos ficam na aba Agendamentos.</p>
+      <div id="lista-clientes"></div>
+    </section>
+
+    <section class="step hidden" id="tab-relatorio">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Relatório</h2></div>
+      <div class="tabs"><button data-per="mes" class="active">Este mês</button><button data-per="3m">Últimos 3 meses</button><button data-per="6m">Últimos 6 meses</button><button data-per="12m">Último ano</button></div>
+      <div id="relatorio"></div>
+    </section>
+
+    <section class="step hidden" id="tab-financas">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Finanças</h2></div>
+      <p class="step-sub">Você registra as despesas; o sistema calcula o desconto de cada reserva sozinho. Você não digita custo por procedimento. O único número que você define é a % do seu tempo, em Configurações.</p>
+      <label for="mes-fin">Mês</label><input id="mes-fin" type="month">
+      <h3>Nova despesa</h3>
+      <label for="desp-desc">Descrição</label><input id="desp-desc" placeholder="Ex.: compra de gel, conta de luz">
+      <label for="desp-cat">Categoria</label><select id="desp-cat"><option value="material">Material</option><option value="mimo">Mimo (café, bolacha, água, balinha)</option><option value="utilidades">Água, energia e internet</option><option value="fixa">Custo fixo</option><option value="variavel">Custo variável</option></select>
+      <label for="desp-valor">Valor (R$)</label><input id="desp-valor" type="number" step="0.01" min="0">
+      <label for="desp-data">Data</label><input id="desp-data" type="date">
+      <button id="add-despesa">Salvar despesa</button>
+      <div id="financas"></div>
+    </section>
+
+    <section class="step hidden" id="tab-estoque">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Estoque</h2></div>
+      <label for="est-produto">Produto</label><input id="est-produto"><label for="est-desc">Descrição</label><input id="est-desc">
+      <label for="est-valor">Valor (R$)</label><input id="est-valor" type="number" step="0.01" min="0">
+      <label for="est-qtd">Quantidade</label><input id="est-qtd" type="number" min="0" value="1">
+      <button id="add-estoque">Salvar produto</button><div id="lista-estoque"></div>
+    </section>
+
+    <section class="step hidden" id="tab-procedimentos">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Procedimentos</h2></div>
+      <label for="svc-nome">Nome</label><input id="svc-nome"><label for="svc-preco">Preço (R$)</label><input id="svc-preco" type="number" step="0.01" min="0">
+      <label><input type="checkbox" id="svc-manut" style="width:auto"> É manutenção (conta para fidelidade)</label><br>
+      <button id="add-servico">Adicionar procedimento</button> <button id="cancelar-edicao" class="sec hidden">Cancelar edição</button><div id="lista-servicos"></div>
+      <h3>Fotos dos procedimentos</h3><p class="step-sub">Envie uma foto do seu trabalho para cada procedimento. Começa sem foto.</p>
+      <label for="foto-svc">Procedimento</label><select id="foto-svc"></select>
+      <label for="foto-arquivo">Foto</label><input id="foto-arquivo" type="file" accept="image/*">
+      <button id="enviar-foto">Enviar foto</button><span id="foto-msg"></span>
+    </section>
+
+    <section class="step hidden" id="tab-cupons">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Cupons de desconto</h2></div>
+      <p class="step-sub">Cadastre aqui o cupom que você divulgar (por exemplo, no Instagram): a cliente digita o código no agendamento e o desconto entra sozinho nos valores. Nos agendamentos você vê qual cupom cada cliente usou.</p>
+      <h3 id="cupom-form-titulo">Novo cupom</h3>
+      <label for="cupom-codigo">Código do cupom</label><input id="cupom-codigo" placeholder="Ex.: NATAL10" autocomplete="off" autocapitalize="characters">
+      <label for="cupom-modo">Aplicar em</label>
+      <select id="cupom-modo">
+        <option value="todos">Todos os procedimentos (mesma %)</option>
+        <option value="procedimento">Só um procedimento específico</option>
+        <option value="por_procedimento">Todos, com % diferente para cada um</option>
+      </select>
+      <div id="cupom-campo-percentual">
+        <label for="cupom-percentual">Desconto (%)</label><input id="cupom-percentual" type="number" min="1" max="90" step="0.01" placeholder="Ex.: 10">
+      </div>
+      <div id="cupom-campo-procedimento" class="hidden">
+        <label for="cupom-procedimento">Procedimento em que o cupom vale</label><select id="cupom-procedimento"></select>
+      </div>
+      <div id="cupom-campo-por-procedimento" class="hidden">
+        <p class="step-sub">Coloque a % de cada procedimento. Deixe <b>0 ou vazio</b> no que o cupom <b>não</b> vale. Exemplo: se quer que um procedimento de R$ 190 saia por R$ 95, a % é 50.</p>
+        <div id="cupom-percentuais"></div>
+      </div>
+      <label for="cupom-inicio">Vale para agendamentos de (opcional)</label><input id="cupom-inicio" type="date">
+      <label for="cupom-fim">Até (opcional)</label><input id="cupom-fim" type="date">
+      <p class="step-sub">O período é o <b>dia do atendimento</b>: por exemplo, de 24/12 até 25/12 só vale para quem agendar para a véspera ou o dia de Natal. Deixe vazio para valer em qualquer dia.</p>
+      <label for="cupom-limite">Limite de usos (opcional)</label><input id="cupom-limite" type="number" min="1" step="1" placeholder="Vazio = ilimitado">
+      <label for="cupom-descricao">Descrição (opcional, só para você)</label><input id="cupom-descricao" placeholder="Ex.: Natal no Instagram">
+      <label for="cupom-ativo">Cupom ativo?</label>
+      <select id="cupom-ativo"><option value="true">Ativo — as clientes podem usar</option><option value="false">Desativado — ninguém consegue usar</option></select>
+      <button id="salvar-cupom">Salvar cupom</button> <button id="cancelar-cupom" class="sec hidden">Cancelar edição</button><span id="cupom-msg"></span>
+      <h3>Cupons cadastrados</h3>
+      <div id="lista-cupons"><p class="step-sub">Carregando…</p></div>
+    </section>
+
+    <section class="step hidden" id="tab-config">
+      <div class="step-head"><span class="step-num" aria-hidden="true">✦</span><h2>Configurações</h2></div>
+      <label for="cfg-start">Data de início dos atendimentos</label><input id="cfg-start" type="date">
+      <label for="cfg-whats">WhatsApp de atendimento</label><input id="cfg-whats" inputmode="tel" placeholder="(65) 99698-4194">
+      <label for="cfg-whats-display">WhatsApp — como aparece no site</label><input id="cfg-whats-display" placeholder="(65) 99698-4194">
+      <p class="step-sub">Quando você trocar de número, troque aqui e o site inteiro passa a usar o novo número — botões de WhatsApp, Pix e confirmação.</p>
+      <label for="cfg-endereco">Endereço do studio (aparece no site)</label><input id="cfg-endereco" placeholder="Ex.: Rua Exemplo, 123, Centro — Cidade/UF">
+      <p class="step-sub">É o endereço que as clientes veem no topo e no rodapé do site. Enquanto estiver “Endereço a confirmar”, é isso que aparece para elas.</p>
+      <label for="cfg-pix">Chave Pix</label><input id="cfg-pix" placeholder="Sua chave Pix (só aparece para você aqui)">
+      <label for="cfg-tempo">% do seu tempo (igual para todos os procedimentos)</label><input id="cfg-tempo" type="number" min="0" max="100" step="1">
+      <label for="cfg-cal">Calendário Google (ID)</label><input id="cfg-cal">
+      <label for="cfg-festivo">Modo festivo — alta demanda</label>
+      <select id="cfg-festivo"><option value="false">Desligado</option><option value="true">Ligado</option></select>
+      <p class="step-sub">Com o modo festivo ligado, a cliente só reserva com Pix (sinal de 50% ou integral) e vê o aviso de cancelamento com menos de 3 horas (art. 418 do Código Civil).</p>
+      <button id="salvar-config">Salvar configurações</button><span id="cfg-msg"></span>
+      <h3>Pix dentro do site (Mercado Pago)</h3>
+      <p class="step-sub">Com o access token do Mercado Pago preenchido aqui, a cliente que escolher Pix (sinal ou integral) paga com <b>QR Code e copia e cola dentro do seu próprio site</b>, com o timer contando e a confirmação automática em tempo real — sem sair do site e sem preencher nome, telefone e e-mail de novo. O cartão de crédito continua na InfinitePay, abaixo. Sem preencher, o Pix volta para o checkout da InfinitePay (ou chave Pix + comprovante).</p>
+      <p class="step-sub">Onde pegar o token: no Mercado Pago, em <b>Suas integrações → sua aplicação → Credenciais de produção → Access Token</b> (começa com APP_USR-). Suas chaves Pix precisam estar cadastradas na conta.</p>
+      <label for="cfg-mp-token">Access token do Mercado Pago (começa com APP_USR-)</label><input id="cfg-mp-token" type="password" placeholder="Cole o access token aqui" autocomplete="off">
+      <label for="cfg-mp-email">E-mail do studio (opcional)</label><input id="cfg-mp-email" type="email" placeholder="Ex.: studio@email.com" autocomplete="off">
+      <p class="step-sub" id="mp-status">Verificando…</p>
+      <p class="step-sub hidden" id="mp-erro"></p>
+      <p class="step-sub">O token fica guardado só no servidor e nunca aparece de novo na tela. Se deixar o campo do token vazio e salvar, o token já guardado continua valendo. O e-mail do studio é usado na cobrança Pix para a cliente não precisar informar e-mail nem CPF.</p>
+      <button id="salvar-mp">Salvar Pix dentro do site</button>
+      <button id="testar-mp" class="sec">Testar conexão</button>
+      <button id="remover-mp" class="sec hidden">Remover o token salvo</button>
+      <span id="mp-msg"></span>
+      <h3>Pagamento automático (InfinitePay)</h3>
+      <p class="step-sub">Com a InfiniteTag e a chave de API preenchidas aqui, a cliente que escolher <b>cartão de crédito</b> paga na página segura da InfinitePay (à vista ou parcelado) e o pagamento confirma sozinho no seu dashboard. O Pix só usa a InfinitePay se o Mercado Pago acima não estiver configurado. Sem preencher, continua o jeito de sempre: chave Pix + comprovante.</p>
+      <label for="cfg-infinite-tag">InfiniteTag (seu nome de usuário na InfinitePay, sem o $)</label><input id="cfg-infinite-tag" placeholder="Ex.: nicolymachry" autocomplete="off">
+      <label for="cfg-infinite-key">Chave de API (começa com inchk_)</label><input id="cfg-infinite-key" type="password" placeholder="Cole a chave aqui" autocomplete="off">
+      <p class="step-sub" id="infinite-status">Verificando…</p>
+      <p class="step-sub hidden" id="infinite-erro"></p>
+      <p class="step-sub">A chave fica guardada só no servidor e nunca aparece de novo na tela. Se deixar o campo da chave vazio e salvar, a chave já guardada continua valendo.</p>
+      <button id="salvar-infinite">Salvar pagamento automático</button>
+      <button id="testar-infinite" class="sec">Testar conexão</button>
+      <button id="remover-infinite" class="sec hidden">Remover a chave salva</button>
+      <span id="infinite-msg"></span>
+      <h3>Notificações no celular</h3>
+      <p class="step-sub">Quando uma cliente agendar no site, você recebe um aviso com som na tela do celular, mesmo com o site fechado. Para funcionar no iPhone, instale o site na tela inicial pelo Safari (Compartilhar &gt; Adicionar à Tela de Início) e abra por esse ícone.</p>
+      <p id="notif-status">Verificando notificações…</p>
+      <button id="ativar-notif">Ativar notificações no celular</button>
+      <button id="testar-notif" class="sec">Enviar notificação de teste</button>
+      <button id="desativar-notif" class="sec">Desativar</button>
+      <span id="notif-msg"></span>
+    </section>
+  </div>
+</main>
+<footer>
+  <div class="f-title">Nicoly Machry — Nail Design</div>
+  <p>Área privada — só a Nicoly vê esta página.</p>
+</footer>
+<script src="/admin.js"></script>
+<script>if ('serviceWorker' in navigator) { window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {})); }</script>
+</body>
+</html>

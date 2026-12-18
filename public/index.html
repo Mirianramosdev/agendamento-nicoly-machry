@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#4d0d18">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Nicoly Machry">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=1">
+<title>Agendamento — Nicoly Machry</title>
+<meta name="description" content="Agende seu horário com Nicoly Machry — Transformando unhas em arte! Escolha o procedimento, o dia e o horário.">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="logo logo-placeholder" role="img" aria-label="Nicoly Machry — Transformando unhas em arte!">
+    <span class="logo-nome">Nicoly Machry</span>
+    <span class="logo-slogan">Transformando unhas em arte!</span>
+    <!-- Logomarca definitiva entra aqui depois (substituir este bloco por <img class="logo-img" src="/logo.png" alt="Logomarca Nicoly Machry">) -->
+  </div>
+  <p class="intro">Escolha o serviço, o dia e o horário que combinam com você. A confirmação é automática aqui no site — é rapidinho.</p>
+  <div class="info-row" aria-label="Informações do estúdio">
+    <span class="info-chip" id="horarios-topo">Seg a sex, 18h30 e 20h &middot; Sábado, 14h, 16h, 18h e 20h</span>
+    <span class="info-chip" id="endereco">Endereço a confirmar</span>
+    <span class="info-chip">Pix, dinheiro, cartão de crédito e débito</span>
+  </div>
+  <div class="gold-rule" aria-hidden="true"></div>
+</header>
+<main class="wrap">
+  <div id="aviso-progresso" class="aviso hidden">Continuamos de onde você parou. <button class="sec" id="recomecar">Recomeçar do zero</button></div>
+  <div id="erro" class="erro hidden"></div>
+
+  <section class="step" aria-labelledby="h-servico">
+    <div class="step-head"><span class="step-num" aria-hidden="true">1</span><h2 id="h-servico">Escolha o procedimento</h2></div>
+    <p class="step-sub">Todos os atendimentos duram de 1h30 a 2h.</p>
+    <div id="servicos" class="servicos"></div>
+  </section>
+
+  <section class="step" aria-labelledby="h-dia">
+    <div class="step-head"><span class="step-num" aria-hidden="true">2</span><h2 id="h-dia">Escolha o dia e o horário</h2></div>
+    <p class="step-sub" id="horarios-passo">Seg a sex, 18h30 e 20h &middot; Sábado, 14h, 16h, 18h e 20h &middot; Domingo fechado.</p>
+    <div class="cal-head"><button type="button" class="cal-nav" id="mes-ant" aria-label="Mês anterior">&larr;</button><div class="cal-title" id="mes-titulo"></div><button type="button" class="cal-nav" id="mes-prox" aria-label="Próximo mês">&rarr;</button></div>
+    <div class="cal-grid" id="cal"></div>
+    <div class="cal-legend">
+      <span><span class="dot" style="background:var(--bordo)"></span> Dia escolhido</span>
+      <span><span class="dot" style="background:var(--bg-soft);border:1px solid var(--border-strong)"></span> Disponível</span>
+      <span><span class="dot" style="background:transparent;border:1px solid var(--border)"></span> Indisponível / fechado</span>
+    </div>
+    <p class="chosen-note" id="dia-info">Escolha um dia no calendário. Dias riscados estão esgotados ou indisponíveis.</p>
+    <p class="hint hidden" id="aviso-inicio"></p>
+    <div class="horas" id="horas"></div>
+  </section>
+
+  <section class="step" aria-labelledby="h-dados">
+    <div class="step-head"><span class="step-num" aria-hidden="true">3</span><h2 id="h-dados">Seus dados</h2></div>
+    <p class="step-sub">Preciso dessas informações para reservar o seu horário.</p>
+    <div class="fields">
+      <div class="field"><label for="nome">Nome completo <span style="color:var(--gold)">*</span></label><input id="nome" autocomplete="name" placeholder="Seu nome e sobrenome"></div>
+      <div class="field"><label for="whats">Telefone / WhatsApp <span style="color:var(--gold)">*</span></label><input id="whats" inputmode="tel" autocomplete="tel" placeholder="(65) 99999-9999"></div>
+      <div class="field"><label for="nasc">Data de nascimento <span style="color:var(--gold)">*</span></label><input id="nasc" type="date" autocomplete="bday"><p class="hint">Informação pedida pela Nicoly para reservar e confirmar o seu horário.</p></div>
+      <div class="field" id="campo-cupom"><label for="cupom">Cupom de desconto <span class="hint">(se você tiver)</span></label>
+        <div class="cupom-row"><input id="cupom" autocomplete="off" autocapitalize="characters" placeholder="Ex.: NATAL10"><button type="button" class="sec" id="aplicar-cupom">Aplicar</button></div>
+        <p class="hint" id="cupom-msg">Viu um cupom no Instagram da Nicoly? Digite o código e toque em Aplicar: o desconto entra sozinho nos valores.</p>
+      </div>
+    </div>
+    <label style="font-weight:400;font-size:14px"><input type="checkbox" id="lgpd" style="width:auto"> Autorizo o uso dos meus dados (nome, WhatsApp e data de nascimento) só para este agendamento e para a Nicoly entrar em contato comigo sobre ele. *</label>
+  </section>
+
+  <section class="step" aria-labelledby="h-pag">
+    <div class="step-head"><span class="step-num" aria-hidden="true">4</span><h2 id="h-pag">Como você quer pagar?</h2></div>
+    <p class="step-sub">Escolha a forma de pagamento e veja o valor certinho de cada opção.</p>
+    <div id="pag-opcoes" class="pay-options"></div>
+    <div id="pag-detalhe"></div>
+  </section>
+
+  <section class="summary" aria-labelledby="h-resumo">
+    <h2 id="h-resumo">Resumo do seu agendamento</h2>
+    <div id="resumo">Escolha o procedimento, o dia e o horário.</div>
+    <div style="display:grid;gap:10px;margin-top:18px">
+      <button id="confirmar">Confirmar agendamento</button>
+      <button class="sec" id="baixar-lembrete" disabled>Baixar lembrete do agendamento</button>
+    </div>
+  </section>
+
+  <section class="card hidden" id="fim"><h2 id="fim-titulo">Agendamento confirmado!</h2>
+    <div id="fim-texto" class="fim-resumo"></div>
+    <!-- Espera da confirmação do pagamento: só timer + uma frase.
+         Alerta de WhatsApp, fidelidade e download só aparecem depois
+         do "Pagamento confirmado!" (bloco #fim-extras). -->
+    <div id="pag-espera" class="pag-espera hidden" role="status" aria-live="polite">
+      <div class="pag-spinner" aria-hidden="true"></div>
+      <div class="pag-timer" id="pag-timer">00:00</div>
+      <p class="pag-espera-txt">Seu horário está reservado. Assim que o pagamento for confirmado, esta tela atualiza sozinha.</p>
+    </div>
+    <!-- Pix dentro do site (Mercado Pago): QR Code dinâmico + copia e
+         cola, timer de validade contando e confirmação automática.
+         A cliente não sai do site nem preenche nada de novo. -->
+    <div id="pix-qr" class="pix-qr hidden" role="status" aria-live="polite">
+      <div class="pix-qr-valor" id="pix-qr-valor"></div>
+      <img id="pix-qr-img" class="pix-qr-img" alt="QR Code Pix para pagar o agendamento" width="240" height="240">
+      <p class="pix-qr-txt">Abra o aplicativo do seu banco, escolha <b>Pagar com Pix</b> e aponte a câmera para o QR Code — ou copie o código abaixo e cole no banco.</p>
+      <div class="pix-qr-codigo" id="pix-qr-codigo"></div>
+      <button type="button" id="copiar-codigo-pix">Copiar código Pix</button>
+      <div class="pix-qr-timer" id="pix-qr-timer"></div>
+      <p class="pag-espera-txt">Seu horário está reservado. Assim que o pagamento for confirmado, esta tela atualiza sozinha.</p>
+      <button type="button" class="sec hidden" id="gerar-novo-codigo">Gerar novo código</button>
+    </div>
+    <div id="pag-status"></div>
+    <a id="btn-pagar" href="#" class="hidden"><button class="whats">Pagar agora no Pix ou cartão</button></a>
+    <!-- Contato opcional: com checkout/pagar no dia a confirmação é do
+         próprio sistema — este botão é só para quem quiser falar com a
+         Nicoly, nunca uma etapa obrigatória de confirmação. -->
+    <a id="btn-whats-opcional" href="#" target="_blank" rel="noopener" class="hidden"><button class="sec">Falar com a Nicoly no WhatsApp</button></a>
+    <div id="fim-extras">
+      <div class="alerta-whats" id="alerta-whats-fim"><b>⚠ Salve o contato da Nicoly no seu celular e mande um Oi no WhatsApp dela para confirmar a sua reserva.</b></div>
+      <a id="btn-whats-oi" href="#" target="_blank" rel="noopener"><button class="whats">Mandar Oi no WhatsApp da Nicoly</button></a>
+      <p><b>Cartão fidelidade:</b> cada reserva finalizada preenche 1 passo. A cada 8 manutenções, você ganha 1 manutenção grátis. Depois de 3 serviços com a Nicoly, você já é cliente fidelizada.</p>
+      <a id="btn-whats" href="#" target="_blank" rel="noopener"><button>Confirmar no WhatsApp da Nicoly</button></a>
+      <button class="sec" id="baixar-confirmacao">Baixar confirmação / comprovante</button>
+    </div>
+  </section>
+</main>
+<footer>
+  <div class="f-title">Nicoly Machry — Nail Design</div>
+  <p><span id="rodape-end"></span></p>
+  <p id="horarios-rodape">Seg a sex, 18h30 e 20h &middot; Sábado, 14h, 16h, 18h e 20h &middot; Domingo fechado</p>
+  <p>WhatsApp: <span id="rodape-whats">(65) 99698-4194</span></p>
+  <p><a href="/admin"><button type="button" class="sec">Dashboard</button></a></p>
+</footer>
+
+<div id="modal-pix" class="modal hidden"><div class="box">
+  <button class="x" id="fechar-pix" aria-label="Fechar">&times;</button>
+  <h2>Pagamento via Pix</h2>
+  <div id="pix-texto"></div>
+  <p><b>Envie o comprovante no WhatsApp da Nicoly</b> para confirmar a sua reserva.</p>
+  <div class="alerta-whats"><b>⚠ Salve o contato da Nicoly e mande um Oi no WhatsApp com o comprovante.</b></div>
+  <a id="btn-whats-pix" href="#" target="_blank" rel="noopener"><button class="whats">Mandar Oi no WhatsApp da Nicoly</button></a>
+  <button id="copiar-chave">Copiar chave Pix</button>
+</div></div>
+
+<div id="modal-festivo" class="modal hidden"><div class="box">
+  <button class="x" id="fechar-festivo" aria-label="Fechar">&times;</button>
+  <h2>Modo festivo — alta demanda</h2>
+  <p>Em período de alta demanda, a reserva é feita com pagamento antecipado: sinal de 50% via Pix, Pix integral ou cartão de crédito. <b>Cancelamento com menos de 3 horas de antecedência: o sinal não é devolvido</b>, como compensação pelo horário perdido (Código Civil, art. 418).</p>
+  <button id="entendi-festivo">Entendi</button>
+</div></div>
+
+<script src="/client.js"></script>
+<script>if ('serviceWorker' in navigator) { window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {})); }</script>
+</body>
+</html>
