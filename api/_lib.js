@@ -1,0 +1,1115 @@
+// api/_lib.js — biblioteca compartilhada das API routes (Vercel Serverless, Node 20).
+// Banco de dados: Vercel KV (Redis gerenciado, persiste entre deploys).
+// NADA é guardado só no navegador da cliente e nada some a cada deploy:
+// agendamentos, clientes, despesas, estoque e configurações vivem no KV.
+// A chave Pix e a senha da admin nunca vão para o código do front-end.
+const { kv } = require('@vercel/kv');
+const crypto = require('crypto');
+
+// Dias e horários de atendimento editáveis pela Nicoly na área dela
+// (aba "Dias e horários"). A semana padrão é a de sempre: seg a sex
+// 18:30 e 20:00, sábado 14:00, 16:00, 18:00 e 20:00, domingo fechado.
+// Fica guardado na config do KV como texto JSON (schedule /
+// scheduleExceptions); config antiga sem esses campos usa o padrão,
+// sem perder nada do que já está salvo.
+const DEFAULT_SCHEDULE = {
+  0: { aberto: false, horarios: [] },
+  1: { aberto: true, horarios: ['18:30', '20:00'] },
+  2: { aberto: true, horarios: ['18:30', '20:00'] },
+  3: { aberto: true, horarios: ['18:30', '20:00'] },
+  4: { aberto: true, horarios: ['18:30', '20:00'] },
+  5: { aberto: true, horarios: ['18:30', '20:00'] },
+  6: { aberto: true, horarios: ['14:00', '16:00', '18:00', '20:00'] },
+};
+
+const DEFAULT_CONFIG = {
+  startDate: '2026-12-18', // início dos atendimentos (editável na área dela, em Configurações)
+  whatsapp: '5565996984194',
+  whatsappDisplay: '(65) 99698-4194',
+  address: 'Endereço a confirmar', // ela edita na área dela, em Configurações
+  calendarId: '', // ela preenche na área dela (ou CALENDAR_ID no ambiente)
+  timePercent: 15, // % do valor bruto = "o tempo dela" (único número que ela define)
+  festiveMode: false,
+  pixKey: '', // ela preenche na admin; NUNCA escrever a chave aqui no código
+  // Pagamento automático (InfinitePay Checkout Integrado): ela cola a
+  // InfiniteTag e a chave de API nas Configurações da área dela. A chave
+  // fica só no servidor (KV) e NUNCA é devolvida para navegador nenhum —
+  // nem para a página pública, nem para a admin (lá só aparece "salva").
+  infiniteTag: '',
+  infiniteApiKey: '',
+  // Diagnóstico do pagamento automático: último erro ao criar o link de
+  // pagamento (status HTTP + mensagem da InfinitePay, SEM a chave), para
+  // aparecer nas Configurações da área dela. Limpo quando um link é
+  // criado com sucesso ou quando ela salva tag/chave de novo.
+  infiniteUltimoErro: '',
+  infiniteUltimoErroEm: '',
+  // Pix dentro do site (Mercado Pago): ela cola o access token nas
+  // Configurações da área dela. O token fica só no servidor (KV) e
+  // NUNCA é devolvido para navegador nenhum — nem para a página
+  // pública (que só recebe pixQrAtivo sim/não), nem para a admin
+  // (lá só aparece "salvo ••••"). mpPayerEmail é o e-mail do studio
+  // usado como pagador na cobrança Pix, para a cliente não precisar
+  // informar e-mail nem CPF.
+  mpAccessToken: '',
+  mpPayerEmail: 'nicolymachry09@gmail.com', // e-mail dela; editável na área dela, nunca vai para a página pública
+  mpUltimoErro: '',
+  mpUltimoErroEm: '',
+  // Dias e horários de atendimento (JSON): schedule = semana padrão
+  // por dia da semana (0=dom ... 6=sáb); scheduleExceptions = dia
+  // específico com horário especial ou fechado (ex.: a folga da semana
+  // dela, que muda toda semana, com o dia inteiro aberto).
+  schedule: JSON.stringify(DEFAULT_SCHEDULE),
+  scheduleExceptions: '{}',
+  // Cupons de desconto (JSON): lista que a Nicoly cadastra na aba
+  // "Cupons" da área dela (ex.: NATAL10 com 10% para agendamentos de
+  // 24 e 25/12, divulgado no Instagram). O contador de usos de cada
+  // cupom fica numa chave própria do KV (coupon:uses:<id>) para o
+  // incremento ser atômico e o limite de usos nunca passar.
+  coupons: '[]',
+};
+
+const SERVICES_SEED = [
+  { id: 'along-f1-natural', nome: 'Alongamento molde F1 natural (sem decoração)', preco: 145, ehManutencao: false, ativo: true },
+  { id: 'along-f1-decoracao', nome: 'Alongamento molde F1 decoração simples', preco: 160, ehManutencao: false, ativo: true },
+  { id: 'along-f1-nailart', nome: 'Alongamento molde F1 nail art / 3D', preco: 190, ehManutencao: false, ativo: true },
+  { id: 'blindagem-natural', nome: 'Blindagem natural (sem decoração)', preco: 125, ehManutencao: false, ativo: true },
+  { id: 'blindagem-esmalte', nome: 'Blindagem com esmaltação em gel simples', preco: 130, ehManutencao: false, ativo: true },
+  { id: 'blindagem-nailart', nome: 'Blindagem nail art / 3D', preco: 150, ehManutencao: false, ativo: true },
+  { id: 'esmalte-gel', nome: 'Esmaltação em gel', preco: 75, ehManutencao: false, ativo: true },
+  { id: 'esmalte-gel-nailart', nome: 'Esmaltação em gel nail art / 3D', preco: 120, ehManutencao: false, ativo: true },
+  { id: 'manicure-tradicional', nome: 'Manicure tradicional', preco: 40, ehManutencao: false, ativo: true },
+  { id: 'pedicure-tradicional', nome: 'Pedicure tradicional', preco: 40, ehManutencao: false, ativo: true },
+  { id: 'pedicure-gel', nome: 'Pedicure em gel', preco: 80, ehManutencao: false, ativo: true },
+  { id: 'remocao-gel', nome: 'Remoção da esmaltação em gel', preco: 50, ehManutencao: false, ativo: true },
+  { id: 'remocao-along', nome: 'Remoção de alongamento', preco: 70, ehManutencao: false, ativo: true },
+  // Manutenções: valores iniciais — ela edita/adiciona/remove na aba Procedimentos.
+  { id: 'manut-natural', nome: 'Manutenção natural', preco: 110, ehManutencao: true, ativo: true },
+  { id: 'manut-decoracao', nome: 'Manutenção decoração simples', preco: 125, ehManutencao: true, ativo: true },
+  { id: 'manut-nailart', nome: 'Manutenção nail art / 3D', preco: 150, ehManutencao: true, ativo: true },
+];
+
+// Horários padrão por dia da semana (0=dom ... 6=sáb), derivados da
+// semana padrão acima. Os horários de verdade vêm da config editável
+// (horariosDoDia); SLOTS fica só como referência do padrão inicial.
+const SLOTS = { 1: ['18:30', '20:00'], 2: ['18:30', '20:00'], 3: ['18:30', '20:00'], 4: ['18:30', '20:00'], 5: ['18:30', '20:00'], 6: ['14:00', '16:00', '18:00', '20:00'] };
+const SLOT_HOURS = 2;
+
+const uid = () => 'id-' + Date.now().toString(36) + '-' + crypto.randomBytes(4).toString('hex');
+const money = (n) => Math.round(Number(n || 0) * 100) / 100;
+const todayStr = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const monthKey = (iso) => String(iso).slice(0, 7);
+const normName = (s) => String(s || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
+const normPhone = (s) => String(s || '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '');
+const parseDate = (iso) => { const p = String(iso).split('-'); return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])); };
+// "Hoje" no fuso da Nicoly (America/Cuiaba), não no fuso do servidor da
+// Vercel (UTC): à noite no fuso dela já é o dia seguinte em UTC,
+// e o dashboard mostraria a agenda do dia errado.
+function cuiabaTodayStr(agora) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Cuiaba', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(agora || new Date());
+  const p = {}; parts.forEach((x) => { p[x.type] = x.value; });
+  return p.year + '-' + p.month + '-' + p.day;
+}
+// "Agora" (HH:MM) no fuso da Nicoly: horário de hoje que já passou não
+// pode ser reservado, mesmo com o servidor da Vercel em UTC.
+function cuiabaNowStr(agora) {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Cuiaba', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(agora || new Date());
+  const p = {}; parts.forEach((x) => { p[x.type] = x.value; });
+  return p.hour + ':' + p.minute;
+}
+function cuiabaDataExtenso(agora) {
+  const s = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Cuiaba', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(agora || new Date());
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function send(res, status, obj) { res.status(status).json(obj); }
+function readBody(req) { return req.body && typeof req.body === 'object' ? req.body : {}; }
+
+// ---- Dias e horários de atendimento (editáveis pela Nicoly) ----
+// schedule: { 0..6: { aberto, horarios: ['HH:MM', ...] } } (0=dom).
+// scheduleExceptions: { 'AAAA-MM-DD': { fechado, horarios: [...] } } —
+// o dia específico manda mais que a semana padrão: fechado = sem
+// atendimento naquele dia; aberto = só aqueles horários naquele dia
+// (é assim que ela abre o dia inteiro na folga da semana). Dia
+// bloqueado (aba Dias bloqueados) manda mais que tudo: sem horários.
+const HORARIO_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DATA_RE = /^\d{4}-\d{2}-\d{2}$/;
+// Lista de horários limpa: só HH:MM válido, sem repetir, em ordem.
+function normalizarHorarios(lista) {
+  if (!Array.isArray(lista)) return [];
+  return [...new Set(lista.map((h) => String(h || '').trim()).filter((h) => HORARIO_RE.test(h)))].sort();
+}
+function parseJsonSeguro(valor, padrao) {
+  if (valor && typeof valor === 'object') return valor;
+  try { const v = JSON.parse(String(valor || '')); return v && typeof v === 'object' ? v : padrao; } catch (e) { return padrao; }
+}
+// Semana completa e válida a partir do que estiver salvo: dia que
+// falta ou vem torto volta para o padrão daquele dia (config antiga,
+// de antes desta aba existir, simplesmente usa a semana de sempre).
+function normalizarSchedule(bruto) {
+  const salvo = parseJsonSeguro(bruto, {});
+  const out = {};
+  for (let d = 0; d <= 6; d++) {
+    const padrao = DEFAULT_SCHEDULE[d];
+    const dia = salvo[d] !== undefined ? salvo[d] : salvo[String(d)];
+    if (!dia || typeof dia !== 'object') { out[d] = { aberto: padrao.aberto, horarios: [...padrao.horarios] }; continue; }
+    const horarios = normalizarHorarios(dia.horarios);
+    out[d] = { aberto: dia.aberto === true || dia.aberto === 'true', horarios };
+  }
+  return out;
+}
+function normalizarExcecoes(bruto) {
+  const salvo = parseJsonSeguro(bruto, {});
+  const out = {};
+  for (const [data, exc] of Object.entries(salvo)) {
+    if (!DATA_RE.test(data) || !exc || typeof exc !== 'object') continue;
+    out[data] = { fechado: exc.fechado === true || exc.fechado === 'true', horarios: normalizarHorarios(exc.horarios) };
+  }
+  return out;
+}
+// Validação estrita do que ela salva na aba: horário inválido ou dia
+// aberto sem nenhum horário é recusado com explicação, nunca salvo torto.
+function validarSchedule(bruto) {
+  if (!bruto || typeof bruto !== 'object') return { ok: false, error: 'Dias e horários inválidos.' };
+  const nomes = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
+  const schedule = {};
+  for (let d = 0; d <= 6; d++) {
+    const dia = bruto[d] !== undefined ? bruto[d] : bruto[String(d)];
+    if (!dia || typeof dia !== 'object') return { ok: false, error: 'Faltou configurar ' + nomes[d] + '.' };
+    const lista = Array.isArray(dia.horarios) ? dia.horarios : [];
+    for (const h of lista) {
+      if (!HORARIO_RE.test(String(h || '').trim()))
+        return { ok: false, error: 'Horário inválido em ' + nomes[d] + ': use o formato HH:MM, por exemplo 18:30.' };
+    }
+    const horarios = normalizarHorarios(lista);
+    const aberto = dia.aberto === true || dia.aberto === 'true';
+    if (aberto && !horarios.length)
+      return { ok: false, error: 'Você marcou que atende ' + (d === 0 || d === 6 ? 'no ' : 'na ') + nomes[d] + ', mas não colocou nenhum horário. Adicione pelo menos um horário ou marque "Não atende".' };
+    schedule[d] = { aberto, horarios };
+  }
+  return { ok: true, schedule };
+}
+function validarExcecao(data, fechado, horariosBrutos) {
+  if (!DATA_RE.test(String(data || ''))) return { ok: false, error: 'Escolha o dia do horário especial.' };
+  if (String(data) < cuiabaTodayStr()) return { ok: false, error: 'Esse dia já passou. Escolha um dia de hoje em diante.' };
+  const lista = Array.isArray(horariosBrutos) ? horariosBrutos : [];
+  for (const h of lista) {
+    if (!HORARIO_RE.test(String(h || '').trim()))
+      return { ok: false, error: 'Horário inválido: use o formato HH:MM, por exemplo 08:00.' };
+  }
+  const horarios = normalizarHorarios(lista);
+  const ehFechado = fechado === true || fechado === 'true';
+  if (!ehFechado && !horarios.length)
+    return { ok: false, error: 'Adicione pelo menos um horário para esse dia, ou escolha "Fechar neste dia".' };
+  return { ok: true, excecao: { fechado: ehFechado, horarios: ehFechado ? [] : horarios } };
+}
+// Horários de atendimento de uma data: exceção do dia manda mais que a
+// semana padrão. (Dia bloqueado é conferido à parte e ganha de tudo.)
+function horariosDoDia(cfg, iso) {
+  const exc = (cfg.scheduleExceptions || {})[iso];
+  if (exc) return exc.fechado ? [] : [...exc.horarios];
+  const dia = (cfg.schedule || DEFAULT_SCHEDULE)[parseDate(iso).getDay()];
+  return dia && dia.aberto ? [...dia.horarios] : [];
+}
+const fmtHoraTexto = (h) => { const [hh, mm] = String(h).split(':'); return Number(hh) + 'h' + (mm === '00' ? '' : mm); };
+const juntarLista = (itens) => itens.length <= 1 ? (itens[0] || '') : itens.slice(0, -1).join(', ') + ' e ' + itens[itens.length - 1];
+// Texto dos horários para o topo do site, gerado da semana padrão:
+// dias seguidos com os mesmos horários viram um grupo só, ex.:
+// "Seg a sex, 18h30 e 20h · Sábado, 14h, 16h, 18h e 20h".
+// A página da cliente gera o mesmo texto no navegador (client.js).
+function textoHorarios(schedule) {
+  const ordem = [1, 2, 3, 4, 5, 6, 0]; // segunda ... domingo
+  const curto = { 0: 'Dom', 1: 'Seg', 2: 'Ter', 3: 'Qua', 4: 'Qui', 5: 'Sex', 6: 'Sáb' };
+  const longo = { 0: 'Domingo', 1: 'Segunda', 2: 'Terça', 3: 'Quarta', 4: 'Quinta', 5: 'Sexta', 6: 'Sábado' };
+  const grupos = [];
+  for (const d of ordem) {
+    const dia = schedule[d];
+    if (!dia || !dia.aberto || !dia.horarios.length) continue;
+    const chave = dia.horarios.join(',');
+    const ultimo = grupos[grupos.length - 1];
+    // Só junta se for o dia seguinte na ordem e com os mesmos horários.
+    if (ultimo && ultimo.chave === chave && ordem.indexOf(d) === ordem.indexOf(ultimo.dias[ultimo.dias.length - 1]) + 1) ultimo.dias.push(d);
+    else grupos.push({ chave, dias: [d], horarios: dia.horarios });
+  }
+  if (!grupos.length) return 'Atendimento com horário a combinar';
+  return grupos.map((g) => {
+    const rotulo = g.dias.length === 1 ? longo[g.dias[0]]
+      : g.dias.length === 2 ? curto[g.dias[0]] + ' e ' + curto[g.dias[1]].toLowerCase()
+      : curto[g.dias[0]] + ' a ' + curto[g.dias[g.dias.length - 1]].toLowerCase();
+    return rotulo + ', ' + juntarLista(g.horarios.map(fmtHoraTexto));
+  }).join(' · ');
+}
+// Dias da semana fechados, para o texto completo (ex.: "Domingo fechado").
+function textoDiasFechados(schedule) {
+  const ordem = [1, 2, 3, 4, 5, 6, 0];
+  const longo = { 0: 'Domingo', 1: 'Segunda', 2: 'Terça', 3: 'Quarta', 4: 'Quinta', 5: 'Sexta', 6: 'Sábado' };
+  const fechados = ordem.filter((d) => { const dia = schedule[d]; return !dia || !dia.aberto || !dia.horarios.length; });
+  if (!fechados.length) return '';
+  return juntarLista(fechados.map((d) => longo[d])) + (fechados.length === 1 ? ' fechado' : ' fechados');
+}
+
+// ---- Cupons de desconto (aba "Cupons" da área da Nicoly) ----
+// Ela cadastra o cupom (ex.: NATAL10, 10%, só para agendamentos de
+// 24 e 25/12) e divulga no Instagram; a cliente digita o código no
+// agendamento e o desconto entra sozinho. Quem decide é o servidor:
+// a página pública só pergunta se o código vale (sem ver a lista de
+// cupons) e a reserva recalcula todos os valores aqui.
+// Ordem dos descontos (regra do sistema): com cupom, o
+// valor com cupom é o valor FINAL — os 5% do Pix integral NÃO somam
+// (ex.: procedimento de R$ 100 com cupom paga R$ 100 no Pix integral). Sem cupom, o Pix
+// integral mantém os 5% de desconto de sempre. Sinal é 50% do valor
+// com cupom, cartão e pagar no dia são o valor com cupom. Na reserva, `preco` é o valor FINAL com cupom
+// (é ele que Pix/cartão/finanças/dashboard usam) e ficam guardados
+// também valorOriginal, descontoCupom, cupomCodigo e cupomPercentual,
+// para a Nicoly saber que a cliente veio daquela promoção.
+function normalizarCodigoCupom(codigo) {
+  return String(codigo || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+const MODOS_CUPOM = ['todos', 'procedimento', 'por_procedimento'];
+const pctCupom = (v) => Math.round(Number(v) * 100) / 100;
+function normalizarCupons(bruto) {
+  const salvo = parseJsonSeguro(bruto, []);
+  if (!Array.isArray(salvo)) return [];
+  const out = [];
+  for (const c of salvo) {
+    if (!c || typeof c !== 'object') continue;
+    const codigo = normalizarCodigoCupom(c.codigo);
+    if (!codigo) continue;
+    // Cupom antigo (sem modo) = todos os procedimentos, mesma %.
+    const modo = MODOS_CUPOM.includes(c.modo) ? c.modo : 'todos';
+    const pct = Number(c.descontoPercentual);
+    const percentuais = {};
+    if (c.percentuaisPorProcedimento && typeof c.percentuaisPorProcedimento === 'object') {
+      for (const [id, v] of Object.entries(c.percentuaisPorProcedimento)) {
+        const n = Number(v);
+        if (id && n > 0 && n <= 90) percentuais[String(id)] = pctCupom(n);
+      }
+    }
+    if (modo === 'por_procedimento') {
+      if (!Object.keys(percentuais).length) continue;
+    } else if (!(pct > 0)) continue;
+    out.push({
+      id: String(c.id || codigo),
+      codigo,
+      descontoPercentual: pct > 0 ? pctCupom(pct) : 0,
+      modo,
+      procedimentoId: modo === 'procedimento' ? String(c.procedimentoId || '') : '',
+      percentuaisPorProcedimento: modo === 'por_procedimento' ? percentuais : {},
+      ativo: c.ativo !== false && c.ativo !== 'false',
+      validadeInicio: DATA_RE.test(String(c.validadeInicio || '')) ? String(c.validadeInicio) : '',
+      validadeFim: DATA_RE.test(String(c.validadeFim || '')) ? String(c.validadeFim) : '',
+      limiteUsos: Number(c.limiteUsos) > 0 ? Math.floor(Number(c.limiteUsos)) : null,
+      descricao: String(c.descricao || '').slice(0, 120),
+    });
+  }
+  return out;
+}
+// % que o cupom dá NESTE procedimento (0 = não se aplica a ele):
+// todos = mesma %; procedimento = só no escolhido;
+// por_procedimento = a % cadastrada para ele (0/vazio = não vale).
+function percentualCupomPara(cupom, servicoId) {
+  if (!cupom) return 0;
+  if (cupom.modo === 'procedimento')
+    return servicoId && cupom.procedimentoId === String(servicoId) ? Number(cupom.descontoPercentual) || 0 : 0;
+  if (cupom.modo === 'por_procedimento') {
+    const v = servicoId ? Number((cupom.percentuaisPorProcedimento || {})[String(servicoId)]) : 0;
+    return v > 0 ? v : 0;
+  }
+  return Number(cupom.descontoPercentual) || 0;
+}
+// Validação do que ela salva na aba: código repetido, desconto fora de
+// 1–90% ou período torto são recusados com explicação, nunca salvos.
+function validarCupomInput(body, existentes, editandoId, servicos) {
+  const codigo = normalizarCodigoCupom(body && body.codigo);
+  if (!/^[A-Z0-9][A-Z0-9_-]{1,29}$/.test(codigo))
+    return { ok: false, error: 'Código inválido: use letras e números, sem espaços, por exemplo NATAL10.' };
+  const modo = MODOS_CUPOM.includes(body && body.modo) ? body.modo : 'todos';
+  const listaServicos = Array.isArray(servicos) ? servicos : [];
+  const pctValido = (v) => Number(v) >= 1 && Number(v) <= 90;
+  let pct = Number(body && body.descontoPercentual);
+  let procedimentoId = '';
+  let percentuais = {};
+  if (modo === 'por_procedimento') {
+    const bruto = (body && body.percentuaisPorProcedimento) || {};
+    if (!bruto || typeof bruto !== 'object' || Array.isArray(bruto))
+      return { ok: false, error: 'Coloque a porcentagem de desconto de cada procedimento (0 ou vazio = cupom não vale para ele).' };
+    for (const [id, v] of Object.entries(bruto)) {
+      if (v === '' || v === null || v === undefined || Number(v) === 0) continue;
+      if (listaServicos.length && !listaServicos.find((sv) => sv.id === id))
+        return { ok: false, error: 'Procedimento não encontrado na lista de porcentagens do cupom.' };
+      if (!pctValido(v))
+        return { ok: false, error: 'Porcentagem inválida: cada desconto precisa ser de 1 a 90 (0 ou vazio = cupom não vale para aquele procedimento).' };
+      percentuais[String(id)] = pctCupom(v);
+    }
+    if (!Object.keys(percentuais).length)
+      return { ok: false, error: 'Coloque a porcentagem de pelo menos um procedimento.' };
+    pct = 0;
+  } else {
+    if (!pctValido(pct))
+      return { ok: false, error: 'Desconto inválido: coloque um número de 1 a 90 (por exemplo, 10 para 10%).' };
+    if (modo === 'procedimento') {
+      procedimentoId = String((body && body.procedimentoId) || '');
+      if (!procedimentoId || (listaServicos.length && !listaServicos.find((sv) => sv.id === procedimentoId)))
+        return { ok: false, error: 'Escolha o procedimento em que este cupom vale.' };
+    }
+  }
+  const inicio = String((body && body.validadeInicio) || '').trim();
+  const fim = String((body && body.validadeFim) || '').trim();
+  if (inicio && !DATA_RE.test(inicio)) return { ok: false, error: 'Data inicial inválida.' };
+  if (fim && !DATA_RE.test(fim)) return { ok: false, error: 'Data final inválida.' };
+  if (inicio && fim && fim < inicio)
+    return { ok: false, error: 'O período está invertido: a data final precisa ser depois da data inicial.' };
+  let limite = null;
+  const limiteBruto = body && body.limiteUsos;
+  if (limiteBruto !== undefined && limiteBruto !== null && String(limiteBruto).trim() !== '' && Number(limiteBruto) !== 0) {
+    if (!(Number(limiteBruto) > 0) || Math.floor(Number(limiteBruto)) !== Number(limiteBruto))
+      return { ok: false, error: 'Limite de usos inválido: coloque um número inteiro (por exemplo, 20) ou deixe vazio para ilimitado.' };
+    limite = Number(limiteBruto);
+  }
+  const repetido = (existentes || []).find((c) => c.codigo === codigo && c.id !== editandoId);
+  if (repetido)
+    return { ok: false, error: 'Já existe um cupom com o código ' + codigo + '. Use outro código ou edite o cupom que já existe.' };
+  return {
+    ok: true,
+    cupom: {
+      codigo,
+      descontoPercentual: pctCupom(pct),
+      modo,
+      procedimentoId,
+      percentuaisPorProcedimento: percentuais,
+      ativo: !(body && (body.ativo === false || body.ativo === 'false')),
+      validadeInicio: inicio,
+      validadeFim: fim,
+      limiteUsos: limite,
+      descricao: String((body && body.descricao) || '').trim().slice(0, 120),
+    },
+  };
+}
+const chaveUsosCupom = (cupom) => 'coupon:uses:' + cupom.id;
+async function usosDoCupom(cupom) { return Number(await kv.get(chaveUsosCupom(cupom))) || 0; }
+async function cuponsComUsos(cupons) {
+  const out = [];
+  for (const c of cupons || []) out.push({ ...c, usos: await usosDoCupom(c) });
+  return out;
+}
+async function salvarCupons(cupons) { await setConfig('coupons', JSON.stringify(cupons)); }
+const fmtDataBRcupom = (iso) => String(iso || '').split('-').reverse().join('/');
+// O cupom vale para um agendamento neste dia? (ativo, dia do
+// atendimento dentro do período e limite de usos ainda não atingido).
+// As mensagens são para a cliente ler, simples e sem revelar os
+// outros cupons que a Nicoly cadastrou.
+function avaliarCupom(cupom, data, usos, servico) {
+  if (!cupom || !cupom.ativo)
+    return { ok: false, error: 'Cupom não encontrado ou não está ativo. Confira o código e tente de novo, ou apague o campo para agendar sem cupom.' };
+  if (cupom.validadeInicio || cupom.validadeFim) {
+    if (!DATA_RE.test(String(data || '')))
+      return { ok: false, error: 'Escolha o dia do agendamento primeiro: este cupom vale só para dias específicos.' };
+    if (cupom.validadeInicio && String(data) < cupom.validadeInicio)
+      return { ok: false, error: 'Este cupom vale para agendamentos a partir de ' + fmtDataBRcupom(cupom.validadeInicio) + '. Escolha um dia desse período ou apague o código.' };
+    if (cupom.validadeFim && String(data) > cupom.validadeFim)
+      return { ok: false, error: 'Este cupom vale para agendamentos até ' + fmtDataBRcupom(cupom.validadeFim) + ' e não vale para o dia escolhido. Escolha outro dia ou apague o código.' };
+  }
+  if (cupom.limiteUsos && Number(usos || 0) >= cupom.limiteUsos)
+    return { ok: false, error: 'Este cupom já atingiu o limite de usos. Apague o código para agendar sem cupom.' };
+  // Procedimento: cupom de um procedimento só (ou % por procedimento)
+  // não vale para os outros. Sem procedimento escolhido ainda, pede
+  // para escolher primeiro — nunca aplica desconto errado.
+  const servicoId = servico && typeof servico === 'object' ? servico.id : servico;
+  if (cupom.modo && cupom.modo !== 'todos') {
+    if (!servicoId)
+      return { ok: false, error: 'Escolha o procedimento primeiro: este cupom vale só para procedimentos específicos.' };
+    if (!(percentualCupomPara(cupom, servicoId) > 0)) {
+      const nome = servico && servico.nome ? ' para ' + servico.nome : ' para o procedimento escolhido';
+      return { ok: false, error: 'Este cupom não vale' + nome + '. Escolha outro procedimento ou apague o código para agendar sem cupom.' };
+    }
+  }
+  return { ok: true, descontoPercentual: percentualCupomPara(cupom, servicoId) };
+}
+// Procura o cupom pelo código digitado (maiúsculas/minúsculas tanto
+// faz) e confere se ele vale para o dia do agendamento.
+async function validarCupomParaReserva(cfg, codigoBruto, data, servico) {
+  const codigo = normalizarCodigoCupom(codigoBruto);
+  if (!codigo) return { ok: true, cupom: null, descontoPercentual: 0 };
+  const cupom = (cfg.coupons || []).find((c) => c.codigo === codigo) || null;
+  if (!cupom) return { ok: false, error: avaliarCupom(null, data, 0).error };
+  const v = avaliarCupom(cupom, data, await usosDoCupom(cupom), servico);
+  return v.ok ? { ok: true, cupom, descontoPercentual: v.descontoPercentual } : { ok: false, error: v.error };
+}
+// Consome um uso do cupom de forma atômica (INCR do Redis): se duas
+// clientes usarem a última vaga ao mesmo tempo, só uma passa — a outra
+// devolve o incremento e a reserva é recusada com explicação.
+async function consumirUsoCupom(cupom) {
+  if (!cupom) return { ok: true };
+  const usos = Number(await kv.incr(chaveUsosCupom(cupom))) || 0;
+  if (cupom.limiteUsos && usos > cupom.limiteUsos) {
+    await kv.decr(chaveUsosCupom(cupom));
+    return { ok: false, error: 'Este cupom acabou de atingir o limite de usos. Apague o código para agendar sem cupom.' };
+  }
+  return { ok: true, usos };
+}
+// Cancelar/apagar a reserva devolve o uso do cupom (a vaga volta a
+// valer para outra cliente). O selo cupomUsoDevolvido na reserva
+// impede devolver duas vezes se cancelar de novo.
+async function devolverUsoCupom(booking) {
+  if (!booking || !booking.cupomId || booking.cupomUsoDevolvido) return;
+  booking.cupomUsoDevolvido = true;
+  const restantes = Number(await kv.decr('coupon:uses:' + booking.cupomId));
+  if (restantes < 0) await kv.incr('coupon:uses:' + booking.cupomId); // nunca abaixo de zero
+}
+// Valores da reserva a partir do preço do procedimento e do cupom.
+// preco (final, com cupom) é o que o resto do sistema usa. Pix integral:
+// com cupom paga o valor com cupom exato (sem somar os 5%); sem cupom,
+// 5% de desconto. Sinal é 50% do valor final.
+function calcularValores(precoOriginal, descontoPercentual, pagamento) {
+  const original = money(precoOriginal);
+  const pct = Number(descontoPercentual) || 0;
+  const preco = pct > 0 ? money(original * (1 - pct / 100)) : original;
+  const descontoCupom = money(original - preco);
+  const valorAgora = pagamento === 'pix_sinal' ? money(preco * 0.5)
+    : pagamento === 'pix_integral' ? (pct > 0 ? preco : money(preco * 0.95))
+    : pagamento === 'cartao_integral' ? preco : 0;
+  return { valorOriginal: original, preco, descontoCupom, valorAgora };
+}
+
+// ---- Duração da visita / horários bloqueados ----
+// Cada atendimento dura de 1h30 a 2h (bloco de 2h no calendário) e
+// bloqueia o próprio horário de início.
+const DURACAO_VISITA_SIMPLES = 120;
+const minutosDoHorario = (hora) => { const p = String(hora).split(':'); return Number(p[0]) * 60 + Number(p[1] || 0); };
+const horarioDeMinutos = (min) => String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0');
+// Horários de atendimento que uma visita ocupa: os inícios dentro do
+// intervalo [início, início+duração). Devolve [] se não cabe no dia
+// (o fim precisa ser até o fechamento: último horário + 2h).
+function slotsOcupadosVisita(cfg, data, hora, duracaoMin) {
+  const horarios = horariosDoDia(cfg, data);
+  if (!horarios.includes(hora)) return [];
+  const inicio = minutosDoHorario(hora);
+  const fim = inicio + (duracaoMin || DURACAO_VISITA_SIMPLES);
+  const fechamento = Math.max(...horarios.map(minutosDoHorario)) + DURACAO_VISITA_SIMPLES;
+  if (fim > fechamento) return [];
+  return horarios.filter((h) => { const m = minutosDoHorario(h); return m >= inicio && m < fim; });
+}
+// Libera todos os horários que a reserva bloqueia.
+async function liberarSlotsReserva(booking) {
+  const slots = Array.isArray(booking.slotsBloqueados) && booking.slotsBloqueados.length
+    ? booking.slotsBloqueados : [booking.data + '|' + booking.hora];
+  for (const chave of slots) await kv.del('slot:' + chave);
+}
+const identidadeCliente = (nome, nascimento, whatsapp) => normName(nome) + '|' + String(nascimento || '') + '|' + normPhone(whatsapp);
+function somarDias(iso, dias) {
+  const d = parseDate(iso); d.setDate(d.getDate() + dias);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+// ---- Config / serviços (com seed na primeira chamada) ----
+async function getConfig() {
+  const cfg = await kv.hgetall('config');
+  if (!cfg || !Object.keys(cfg).length) {
+    await kv.hset('config', DEFAULT_CONFIG);
+    return { ...DEFAULT_CONFIG, schedule: normalizarSchedule(DEFAULT_CONFIG.schedule), scheduleExceptions: {}, coupons: [] };
+  }
+  const merged = { ...DEFAULT_CONFIG, ...cfg };
+  // Dias e horários: devolve sempre objetos válidos (config antiga sem
+  // esses campos = semana padrão de sempre, sem perder nada salvo).
+  merged.schedule = normalizarSchedule(merged.schedule);
+  merged.scheduleExceptions = normalizarExcecoes(merged.scheduleExceptions);
+  merged.coupons = normalizarCupons(merged.coupons);
+  return merged;
+}
+async function setConfig(key, value) { await kv.hset('config', { [key]: value }); }
+async function listServices() {
+  let list = await kv.get('services');
+  if (!list) { await kv.set('services', SERVICES_SEED); return SERVICES_SEED; }
+  return list;
+}
+async function getService(id) { return (await listServices()).find((s) => s.id === id) || null; }
+
+// ---- Agendamentos ----
+async function getBooking(id) { return kv.get('booking:' + id); }
+async function listBookings() {
+  const ids = (await kv.smembers('bookings:ids')) || [];
+  const out = [];
+  for (const id of ids) { const b = await kv.get('booking:' + id); if (b) out.push(b); }
+  out.sort((a, b) => (a.data + a.hora).localeCompare(b.data + b.hora));
+  return out;
+}
+async function saveBooking(b) { await kv.set('booking:' + b.id, b); await kv.sadd('bookings:ids', b.id); }
+
+// ---- Dias bloqueados pela Nicoly (não atende nesse dia) ----
+// Guardados num conjunto no KV ('blocked:dates'): a API pública só lê,
+// só a admin (com senha) pode bloquear/desbloquear. Bloquear um dia não
+// cancela reservas que já existem nele — só impede novas reservas.
+async function listBlockedDates() {
+  const list = (await kv.smembers('blocked:dates')) || [];
+  return list.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d))).sort();
+}
+async function isBlockedDate(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return false;
+  return (await listBlockedDates()).includes(String(iso));
+}
+async function blockDate(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return { ok: false, error: 'Data inválida.' };
+  if (String(iso) < todayStr()) return { ok: false, error: 'Essa data já passou.' };
+  await kv.sadd('blocked:dates', String(iso));
+  return { ok: true };
+}
+async function unblockDate(iso) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return { ok: false, error: 'Data inválida.' };
+  await kv.srem('blocked:dates', String(iso));
+  return { ok: true };
+}
+
+// ---- Admin: senha com hash (scrypt + salt), sessão com expiração ----
+function hashSenha(senha, salt) { return crypto.scryptSync(String(senha), salt, 64).toString('hex'); }
+// Senha da área dela: criada no primeiro acesso e guardada com hash no
+// KV — OU definida na variável de ambiente ADMIN_PASSWORD (painel da
+// Vercel), se ela preferir. Nunca escrever a senha aqui no código.
+const senhaDoAmbiente = () => String(process.env.ADMIN_PASSWORD || '');
+async function adminHasPassword() { return !!senhaDoAmbiente() || !!(await kv.get('admin:hash')); }
+async function adminCreatePassword(senha) {
+  if (await adminHasPassword()) return { ok: false, error: 'A senha já foi criada. Use o login.' };
+  if (!senha || String(senha).length < 6) return { ok: false, error: 'A senha precisa ter pelo menos 6 caracteres.' };
+  const salt = crypto.randomBytes(16).toString('hex');
+  await kv.set('admin:salt', salt);
+  await kv.set('admin:hash', hashSenha(senha, salt));
+  return adminLogin(senha);
+}
+async function adminLogin(senha) {
+  if (senhaDoAmbiente()) {
+    const a = Buffer.from(String(senha || '')); const b = Buffer.from(senhaDoAmbiente());
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return { ok: false, error: 'Senha incorreta.' };
+    const token = uid() + uid();
+    await kv.set('session:' + token, Date.now() + 30 * 60 * 1000, { ex: 30 * 60 }); // 30 min
+    return { ok: true, token };
+  }
+  const hash = await kv.get('admin:hash'); const salt = await kv.get('admin:salt');
+  if (!hash) return { ok: false, error: 'Nenhuma senha criada ainda.' };
+  if (hashSenha(senha, salt) !== hash) return { ok: false, error: 'Senha incorreta.' };
+  const token = uid() + uid();
+  await kv.set('session:' + token, Date.now() + 30 * 60 * 1000, { ex: 30 * 60 }); // 30 min
+  return { ok: true, token };
+}
+async function adminAutenticado(token) {
+  if (!token) return false;
+  const exp = await kv.get('session:' + token);
+  return !!(exp && Number(exp) > Date.now());
+}
+async function adminLogout(token) { if (token) await kv.del('session:' + token); return { ok: true }; }
+function authFromReq(req) {
+  const h = req.headers.authorization || '';
+  return h.startsWith('Bearer ') ? h.slice(7) : (readBody(req).token || req.query.token || '');
+}
+
+// ---- Google Agenda (opcional; sem credencial, a reserva continua válida) ----
+function calendarClient() {
+  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  if (!raw) return null;
+  try {
+    const creds = JSON.parse(raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8'));
+    const { google } = require('googleapis');
+    const auth = new google.auth.JWT({ email: creds.client_email, key: creds.private_key, scopes: ['https://www.googleapis.com/auth/calendar'] });
+    return google.calendar({ version: 'v3', auth });
+  } catch (e) { return null; }
+}
+async function createCalendarEvent(cfg, booking) {
+  const cal = calendarClient();
+  if (!cal) return '';
+  const p = String(booking.hora).split(':');
+  // Horário de parede (America/Cuiaba) como texto, sem 'Z': o Google interpreta
+  // o dateTime no timeZone informado. NÃO usar toISOString() aqui — ele converte
+  // para UTC e o evento saía 4h mais cedo (18:30 virava 14:30 em Cuiabá).
+  // Montado só com texto/números, sem depender do fuso do servidor da Vercel.
+  const sh = Number(p[0]), sm = Number(p[1] || 0);
+  const endTotal = sh * 60 + sm + (Number(booking.duracaoMin) > 0 ? Number(booking.duracaoMin) : SLOT_HOURS * 60); // minutos desde 00:00
+  const endDayOffset = Math.floor(endTotal / 1440);
+  const eh = Math.floor((endTotal % 1440) / 60), em = endTotal % 60;
+  const endDate = parseDate(booking.data); endDate.setDate(endDate.getDate() + endDayOffset);
+  const fmt = (d, h, m) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`;
+  const startStr = fmt(parseDate(booking.data), sh, sm);
+  const endStr = fmt(endDate, eh, em);
+  const pag = booking.pagamento === 'pix_sinal' ? `Sinal 50% Pix (R$ ${booking.valorAgora.toFixed(2).replace('.', ',')} + R$ ${(booking.preco - booking.valorAgora).toFixed(2).replace('.', ',')} no dia)`
+    : booking.pagamento === 'pix_integral' ? `Pix integral (R$ ${booking.valorAgora.toFixed(2).replace('.', ',')})`
+    : booking.pagamento === 'cartao_integral' ? `Cartão de crédito (R$ ${booking.valorAgora.toFixed(2).replace('.', ',')})` : 'Pagar no dia';
+  const cupomTxt = booking.cupomCodigo ? `\nCupom: ${booking.cupomCodigo} (-${booking.cupomPercentual}%, desconto de R$ ${Number(booking.descontoCupom || 0).toFixed(2).replace('.', ',')} sobre R$ ${Number(booking.valorOriginal || booking.preco).toFixed(2).replace('.', ',')})` : '';
+  const ev = await cal.events.insert({
+    calendarId: cfg.calendarId || process.env.CALENDAR_ID || 'primary',
+    requestBody: {
+      summary: `${booking.servico} — ${booking.nome}`,
+      description: `Cliente: ${booking.nome}\nWhatsApp: ${booking.whatsapp}\nProcedimento: ${booking.servico}\nValor: R$ ${booking.preco.toFixed(2).replace('.', ',')}${cupomTxt}\nPagamento: ${pag}\nReserva: ${booking.id}`,
+      location: cfg.address, start: { dateTime: startStr, timeZone: 'America/Cuiaba' }, end: { dateTime: endStr, timeZone: 'America/Cuiaba' },
+    },
+  });
+  return ev.data.id || '';
+}
+
+// ---- Notificações push (Web Push / VAPID) — só para a Nicoly ----
+// As chaves vivem nas variáveis de ambiente da Vercel (VAPID_PUBLIC_KEY,
+// VAPID_PRIVATE_KEY, VAPID_SUBJECT). A privada nunca entra no código.
+// A inscrição do celular dela fica no KV ('push:subs'). A notificação
+// leva só nome, procedimento, dia, horário e pagamento — nunca telefone
+// nem data de nascimento da cliente (LGPD).
+function vapidConfigured() { return !!(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY); }
+async function listPushSubs() {
+  const raw = (await kv.smembers('push:subs')) || [];
+  return raw.map((s) => { try { return JSON.parse(s); } catch (e) { return null; } }).filter((s) => s && s.endpoint);
+}
+async function savePushSub(sub) { await kv.sadd('push:subs', JSON.stringify(sub)); }
+async function removePushSub(sub) {
+  const list = await listPushSubs();
+  const all = (await kv.smembers('push:subs')) || [];
+  if (sub && sub.endpoint) {
+    const i = list.findIndex((s) => s.endpoint === sub.endpoint);
+    if (i !== -1) await kv.srem('push:subs', all[i]);
+    return;
+  }
+  for (const s of all) await kv.srem('push:subs', s); // sem inscrição: remove todas
+}
+async function sendPushToAll(payload) {
+  if (!vapidConfigured()) return { configured: false, sent: 0, removed: 0 };
+  const subs = await listPushSubs();
+  if (!subs.length) return { configured: true, sent: 0, removed: 0 };
+  const webpush = require('web-push');
+  webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'mailto:nicolymachry09@gmail.com', process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY);
+  let sent = 0, removed = 0;
+  for (const sub of subs) {
+    try { await webpush.sendNotification(sub, JSON.stringify(payload)); sent++; }
+    catch (e) {
+      // 404/410 = a inscrição expirou ou foi apagada no celular: remove
+      // para não tentar de novo a cada agendamento.
+      if (e && (e.statusCode === 404 || e.statusCode === 410)) { await removePushSub(sub); removed++; }
+    }
+  }
+  return { configured: true, sent, removed };
+}
+const PAGAMENTO_LABEL = { pix_sinal: 'Pix — sinal de 50%', pix_integral: 'Pix integral', cartao_integral: 'Cartão de crédito', pagar_no_dia: 'Pagar no dia' };
+async function notifyBooking(booking) {
+  const data = String(booking.data || '').split('-').reverse().join('/');
+  return sendPushToAll({
+    title: 'Novo agendamento — Nicoly Machry',
+    body: `${booking.nome} — ${booking.servico} — ${data} às ${booking.hora} — ${PAGAMENTO_LABEL[booking.pagamento] || 'Pagamento a combinar'}${booking.cupomCodigo ? ' — Cupom ' + booking.cupomCodigo + ' (-' + booking.cupomPercentual + '%)' : ''}`,
+    data: { url: '/admin' },
+  });
+}
+
+// ---- Dashboard (tela inicial da área da Nicoly) ----
+// Faturamento = o que já foi RECEBIDO de verdade, pelo estado do
+// pagamento guardado na reserva (não é o valor cheio agendado — esse é o
+// "bruto" da aba Finanças):
+//   sinal pago        -> conta o valor do sinal (valorAgora)
+//   integral pago     -> conta o valor com desconto (valorAgora)
+//   cartão pago       -> conta o preço cheio (valorAgora = preco, sem desconto)
+//   pagar no dia pago -> conta o preço cheio (preco)
+//   não pago/cancelado -> conta 0
+// O valor entra no dia/mês do ATENDIMENTO (b.data), igual à aba Finanças.
+function valorRecebido(b) {
+  if (!b || b.cancelado || !b.pago) return 0;
+  return money(b.pagamento === 'pagar_no_dia' ? b.preco : b.valorAgora);
+}
+function statusPagamento(b) {
+  if (b.pago) return b.pagamento === 'pix_sinal' ? 'Sinal pago' : 'Pago';
+  return b.pagamento === 'pagar_no_dia' ? 'Pagar no dia' : 'Pendente';
+}
+async function dashboardData(agora) {
+  const hoje = cuiabaTodayStr(agora);
+  const mesAtual = monthKey(hoje);
+  const bookings = (await listBookings()).filter((b) => !b.cancelado);
+  const clientes = new Set(bookings.map((b) => normName(b.nome) + '|' + b.nascimento + '|' + normPhone(b.whatsapp)));
+  const doDia = bookings.filter((b) => b.data === hoje).sort((a, b) => a.hora.localeCompare(b.hora));
+  // Últimos 6 meses (incluindo o atual), do mais antigo para o mais novo.
+  const meses = [];
+  const [ano, mes] = hoje.split('-').map(Number);
+  const nomesMes = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(ano, mes - 1 - i, 1);
+    const chave = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    meses.push({ mes: chave, rotulo: nomesMes[d.getMonth()], valor: 0 });
+  }
+  let faturamentoHoje = 0, faturamentoMes = 0;
+  for (const b of bookings) {
+    const recebido = valorRecebido(b);
+    if (!recebido) continue;
+    if (b.data === hoje) faturamentoHoje += recebido;
+    if (monthKey(b.data) === mesAtual) faturamentoMes += recebido;
+    const slot = meses.find((m) => m.mes === monthKey(b.data));
+    if (slot) slot.valor = money(slot.valor + recebido);
+  }
+  return {
+    ok: true,
+    hoje,
+    dataExtenso: cuiabaDataExtenso(agora),
+    totalClientes: clientes.size,
+    agendamentosHoje: doDia.length,
+    faturamentoHoje: money(faturamentoHoje),
+    faturamentoMes: money(faturamentoMes),
+    ultimos6Meses: meses,
+    agendaHoje: doDia.map((b) => ({ id: b.id, hora: b.hora, nome: b.nome, servico: b.servico, pagamento: b.pagamento, statusPagamento: statusPagamento(b), pago: !!b.pago, cupomCodigo: b.cupomCodigo || '', cupomPercentual: b.cupomPercentual || 0 })),
+  };
+}
+
+// ---- Pagamento automático: InfinitePay Checkout Integrado ----
+// Documentação oficial: https://www.infinitepay.io/checkout-documentacao
+// - Criar link: POST https://api.checkout.infinitepay.io/links
+//   { handle, items: [{description, price (centavos), quantity}],
+//     order_nsu, redirect_url, webhook_url, customer, options }
+//   A chave de API vai no header X-Api-Key (só no servidor) e libera as
+//   options (single_payment = o link aceita um pagamento só).
+// - Confirmar: POST https://api.checkout.infinitepay.io/payment_check
+//   { handle, order_nsu, transaction_nsu, slug }
+//   -> { success, paid, amount, paid_amount, installments, capture_method }
+// - O webhook NÃO tem assinatura: o aviso sozinho não prova nada. Só
+//   marcamos pago depois que o payment_check responder paid: true.
+// SEGURANÇA DO CARTÃO: número, CVV e validade do cartão NUNCA passam
+// pelo site da Nicoly — a cliente digita os dados do cartão só na página
+// hospedada da InfinitePay. Aqui só chegam os metadados da confirmação
+// (pago, valor, parcelas, forma de captura). Não criar campo de cartão
+// em nenhuma tela (cliente ou admin).
+const INFINITE_API = 'https://api.checkout.infinitepay.io';
+function infiniteTagLimpa(cfg) { return String((cfg && cfg.infiniteTag) || '').trim().replace(/^\$/, '').replace(/\s+/g, ''); }
+function infiniteConfigurado(cfg) { return !!(infiniteTagLimpa(cfg) && String((cfg && cfg.infiniteApiKey) || '').trim()); }
+async function infinitePost(cfg, caminho, payload, usarChave) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    // A chave só vai quando a chamada precisa dela (options do link e
+    // payment_check). Nas tentativas de reserva sem chave, o header nem
+    // é enviado — assim uma chave errada não derruba a criação do link.
+    if (usarChave !== false) headers['X-Api-Key'] = String(cfg.infiniteApiKey || '').trim();
+    const r = await fetch(INFINITE_API + caminho, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    // Lê como texto primeiro: se a resposta não for JSON (ex.: a URL do
+    // link em texto puro), não perdemos a informação.
+    const texto = await r.text().catch(() => '');
+    let data = null;
+    try { data = JSON.parse(texto); } catch (e) { data = null; }
+    return { status: r.status, data, texto };
+  } finally { clearTimeout(timer); }
+}
+// Extrai a URL do link de pagamento da resposta, seja qual for o formato:
+// {url}, {link}, {checkout_url}, {link_url}, aninhado em {data:{...}},
+// texto puro com a URL, ou qualquer campo com uma URL https da InfinitePay.
+function extrairUrlLink(data, texto) {
+  const ehUrl = (s) => typeof s === 'string' && /^https:\/\/\S+$/.test(s.trim());
+  if (ehUrl(texto)) return texto.trim();
+  if (ehUrl(data)) return data.trim();
+  if (!data || typeof data !== 'object') return '';
+  for (const campo of ['url', 'link', 'checkout_url', 'link_url', 'payment_url', 'paymentUrl', 'checkoutUrl']) {
+    if (ehUrl(data[campo])) return data[campo].trim();
+  }
+  if (data.data && typeof data.data === 'object') {
+    const aninhada = extrairUrlLink(data.data, '');
+    if (aninhada) return aninhada;
+  }
+  for (const valor of Object.values(data)) {
+    if (ehUrl(valor) && /infinitepay/i.test(valor)) return valor.trim();
+  }
+  return '';
+}
+// Mensagem de erro da InfinitePay em texto curto e seguro para guardar e
+// mostrar na área da Nicoly: status HTTP + código/mensagem da resposta.
+// NUNCA inclui a chave de API nem o payload enviado.
+function mensagemErroInfinite(status, data, texto) {
+  let detalhe = '';
+  if (data && typeof data === 'object') {
+    const bruto = data.error || data.message || data.code || data.detail || '';
+    detalhe = typeof bruto === 'string' ? bruto : JSON.stringify(bruto);
+    if (data.code && data.message && data.code !== data.message) detalhe = data.code + ': ' + data.message;
+  } else if (texto) detalhe = texto;
+  detalhe = String(detalhe || '').replace(/inchk_[A-Za-z0-9_-]+/g, 'inchk_••••').replace(/\s+/g, ' ').trim().slice(0, 300);
+  return 'HTTP ' + status + (detalhe ? ' — ' + detalhe : ' — sem mensagem da InfinitePay');
+}
+async function registrarErroInfinite(mensagem) {
+  try {
+    await kv.hset('config', { infiniteUltimoErro: String(mensagem || '').slice(0, 400), infiniteUltimoErroEm: new Date().toISOString() });
+  } catch (e) {}
+}
+async function limparErroInfinite() {
+  try { await kv.hset('config', { infiniteUltimoErro: '', infiniteUltimoErroEm: '' }); } catch (e) {}
+}
+// Cria um link de pagamento na InfinitePay com tentativas em cascata.
+// Motivo: com tag+chave salvas, a criação do
+// link falhou e a cliente caiu no fluxo antigo da chave Pix, sem nenhum
+// registro do porquê. Causas prováveis segundo a documentação oficial:
+// 403 quando chave e handle são de contas diferentes; erro
+// external_checkout_not_enabled quando o checkout não está habilitado na
+// conta da handle (ou a handle está errada); recusa de campo opcional
+// (customer.phone_number, options). Por isso, se a tentativa completa
+// falhar, tentamos de novo simplificando:
+//   1. completa: handle + chave + customer + options;
+//   2. só a chave (handle é opcional com chave) e sem customer;
+//   3. só a handle, sem chave, sem customer e sem options.
+// Se qualquer uma criar o link, a cliente paga na InfinitePay do mesmo
+// jeito (webhook/payment_check confirmam). Se todas falharem, o erro da
+// PRIMEIRA tentativa (a mais completa) fica guardado para diagnóstico.
+async function criarLinkInfinitePayGenerico(cfg, { descricao, valorCentavos, orderNsu, origin, customer }) {
+  const base = {
+    items: [{ description: descricao, price: valorCentavos, quantity: 1 }],
+    order_nsu: orderNsu,
+    redirect_url: origin + '/?pagamento=retorno&reserva=' + encodeURIComponent(orderNsu),
+    webhook_url: origin + '/api/infinitepay-webhook',
+  };
+  const handle = infiniteTagLimpa(cfg);
+  const tentativas = [
+    { payload: { handle, ...base, ...(customer ? { customer } : {}), options: { single_payment: true, require_delivery_address: false } }, usarChave: true },
+    { payload: { ...base, options: { single_payment: true, require_delivery_address: false } }, usarChave: true },
+    { payload: { handle, ...base }, usarChave: false },
+  ];
+  let primeiroErro = '';
+  for (const tentativa of tentativas) {
+    try {
+      const { status, data, texto } = await infinitePost(cfg, '/links', tentativa.payload, tentativa.usarChave);
+      const url = status >= 200 && status < 300 ? extrairUrlLink(data, texto) : '';
+      if (url) { await limparErroInfinite(); return { url, erro: '' }; }
+      const erro = status >= 200 && status < 300
+        ? 'HTTP ' + status + ' — a InfinitePay respondeu sem a URL do link'
+        : mensagemErroInfinite(status, data, texto);
+      if (!primeiroErro) primeiroErro = erro;
+    } catch (e) {
+      const erro = 'Sem resposta da InfinitePay (' + (e && e.name === 'AbortError' ? 'tempo esgotado' : 'falha de rede') + ')';
+      if (!primeiroErro) primeiroErro = erro;
+    }
+  }
+  await registrarErroInfinite(primeiroErro);
+  return { url: '', erro: primeiroErro };
+}
+// Cria o link de pagamento da reserva. O valor enviado é EXATAMENTE o que
+// a cliente deve pagar agora (sinal = 50% do preço cheio, sem desconto;
+// integral = valor final já calculado: com cupom, o valor do cupom;
+// sem cupom, preço com 5% de desconto) — nenhum desconto extra é
+// aplicado na InfinitePay. Devolve a URL, ou '' se algo falhar (aí o
+// fluxo volta para a chave Pix + comprovante no WhatsApp, como antes).
+async function criarLinkInfinitePay(cfg, booking, origin) {
+  const descricao = booking.servico + (booking.pagamento === 'pix_sinal' ? ' — sinal de 50%' : booking.pagamento === 'cartao_integral' ? ' — cartão de crédito' : ' — pagamento integral');
+  const { url } = await criarLinkInfinitePayGenerico(cfg, {
+    descricao,
+    valorCentavos: Math.round(money(booking.valorAgora) * 100),
+    orderNsu: booking.id,
+    origin,
+    customer: { name: booking.nome, phone_number: '55' + normPhone(booking.whatsapp) },
+  });
+  return url;
+}
+// Teste de conexão da área da Nicoly: cria um link real de R$ 1,00 (valor
+// mínimo da InfinitePay) sem criar agendamento nenhum. Serve para ela ver
+// na hora se tag/chave estão certas; o link pode simplesmente não ser pago.
+async function testarConexaoInfinitePay(cfg, origin) {
+  return criarLinkInfinitePayGenerico(cfg, {
+    descricao: 'Teste de conexão',
+    valorCentavos: 100,
+    orderNsu: 'teste-conexao-' + uid(),
+    origin,
+    customer: null,
+  });
+}
+// Pergunta à InfinitePay se o pagamento foi aprovado de verdade.
+// paid_amount pode ser maior que amount (parcelado com taxa repassada),
+// por isso NÃO exigimos os dois iguais; conferimos o amount (valor
+// original da cobrança, em centavos) contra o valor esperado da reserva.
+async function verificarPagamentoInfinitePay(cfg, booking, transactionNsu, slug) {
+  const { status, data } = await infinitePost(cfg, '/payment_check', {
+    handle: infiniteTagLimpa(cfg),
+    order_nsu: booking.id,
+    transaction_nsu: String(transactionNsu || ''),
+    slug: String(slug || ''),
+  });
+  if (status < 200 || status >= 300 || !data) return { confirmado: false, erro: true };
+  const esperadoCentavos = Math.round(money(booking.valorAgora) * 100);
+  const amountOk = data.amount === undefined || data.amount === null || Number(data.amount) === esperadoCentavos;
+  return { confirmado: !!(data.success && data.paid && amountOk), erro: false, dados: data };
+}
+// Marca a reserva como paga (idempotente: webhook repetido não muda nada
+// nem avisa a Nicoly duas vezes). Devolve true só na primeira confirmação.
+async function marcarPagoGenerico(booking, via, info) {
+  if (booking.pago) return false;
+  booking.pago = true;
+  booking.pagoVia = via;
+  booking.pagoEm = new Date().toISOString();
+  if (info) {
+    if (info.capture_method) booking.captureMethod = info.capture_method;
+    if (info.transaction_nsu) booking.transactionNsu = String(info.transaction_nsu);
+    if (info.invoice_slug || info.slug) booking.invoiceSlug = String(info.invoice_slug || info.slug);
+    if (info.mpPaymentId) booking.mpPaymentId = String(info.mpPaymentId);
+  }
+  await saveBooking(booking);
+  try {
+    const data = String(booking.data || '').split('-').reverse().join('/');
+    await Promise.race([sendPushToAll({
+      title: 'Pagamento confirmado — Nicoly Machry',
+      body: `${booking.nome} — ${booking.servico} — ${data} às ${booking.hora} — ${booking.pagamento === 'pix_sinal' ? 'sinal pago' : 'pago'}`,
+      data: { url: '/admin' },
+    }), new Promise((r) => setTimeout(r, 2500))]);
+  } catch (e) {}
+  return true;
+}
+async function marcarPagoInfinitePay(booking, info) {
+  return marcarPagoGenerico(booking, 'infinitepay', info);
+}
+// ---- Pix dentro do site: Mercado Pago (QR Code dinâmico) ----
+// Pix igual aos outros sites — QR Code
+// dinâmico + copia e cola DENTRO do site dela, timer contando e
+// confirmação automática em tempo real, sem redirecionar para checkout
+// e sem a cliente preencher nome/telefone/e-mail de novo. O cartão de
+// crédito continua na página hospedada da InfinitePay (acima).
+// Documentação oficial: https://www.mercadopago.com.br/developers/pt/docs/checkout-api/integration-configuration/integrate-with-pix
+// - Criar cobrança: POST https://api.mercadopago.com/v1/payments
+//   { transaction_amount, description, payment_method_id: 'pix',
+//     external_reference, notification_url, date_of_expiration,
+//     payer: { email, first_name, last_name } }
+//   Headers: Authorization: Bearer <access token> (só no servidor) e
+//   X-Idempotency-Key (evita cobrança duplicada em reenvio).
+//   Resposta pendente com point_of_interaction.transaction_data:
+//   qr_code (copia e cola), qr_code_base64 (imagem), ticket_url.
+// - Confirmar: GET https://api.mercadopago.com/v1/payments/{id}
+//   status 'approved'. O webhook (notification_url) é só um aviso:
+//   nunca marcamos pago só pelo aviso — sempre conferimos o pagamento
+//   direto na API, com external_reference e valor batendo.
+// A cliente NÃO informa e-mail nem CPF: o pagador usa o e-mail do
+// studio (Configurações) ou um endereço neutro do domínio do site, e
+// o nome que ela já preencheu no agendamento.
+const MP_API = 'https://api.mercadopago.com';
+const MP_EXPIRACAO_MIN = 30; // validade do QR Code mostrada no timer
+function mpConfigurado(cfg) { return !!String((cfg && cfg.mpAccessToken) || '').trim(); }
+async function mpFetch(cfg, caminho, opts) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const headers = { Authorization: 'Bearer ' + String(cfg.mpAccessToken || '').trim(), 'Content-Type': 'application/json', ...((opts && opts.headers) || {}) };
+    const r = await fetch(MP_API + caminho, { method: (opts && opts.method) || 'GET', headers, body: opts && opts.body ? JSON.stringify(opts.body) : undefined, signal: ctrl.signal });
+    const texto = await r.text().catch(() => '');
+    let data = null;
+    try { data = JSON.parse(texto); } catch (e) { data = null; }
+    return { status: r.status, data, texto };
+  } finally { clearTimeout(timer); }
+}
+// Mensagem de erro do Mercado Pago em texto curto e seguro para guardar
+// e mostrar na área da Nicoly. NUNCA inclui o access token.
+function mensagemErroMP(status, data, texto) {
+  let detalhe = '';
+  if (data && typeof data === 'object') {
+    detalhe = data.message || data.error || '';
+    if (Array.isArray(data.cause) && data.cause.length) {
+      const causas = data.cause.map((c) => (c && (c.description || c.code)) || '').filter(Boolean).join('; ');
+      if (causas) detalhe = (detalhe ? detalhe + ' — ' : '') + causas;
+    }
+  } else if (texto) detalhe = texto;
+  detalhe = String(detalhe || '').replace(/(APP_USR|TEST)-[A-Za-z0-9_-]+/g, '$1-••••').replace(/\s+/g, ' ').trim().slice(0, 300);
+  return 'HTTP ' + status + (detalhe ? ' — ' + detalhe : ' — sem mensagem do Mercado Pago');
+}
+async function registrarErroMP(mensagem) {
+  try { await kv.hset('config', { mpUltimoErro: String(mensagem || '').slice(0, 400), mpUltimoErroEm: new Date().toISOString() }); } catch (e) {}
+}
+async function limparErroMP() {
+  try { await kv.hset('config', { mpUltimoErro: '', mpUltimoErroEm: '' }); } catch (e) {}
+}
+function emailPagadorMP(cfg, origin) {
+  const email = String((cfg && cfg.mpPayerEmail) || '').trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return email;
+  let host = 'agendamento-nicoly-machry.vercel.app';
+  try { host = new URL(origin).host || host; } catch (e) {}
+  return 'agendamento@' + host;
+}
+// Cria a cobrança Pix da reserva e devolve os dados do QR Code, ou null
+// se algo falhar (aí o fluxo cai para o link da InfinitePay, se houver,
+// ou para a chave Pix + comprovante — a reserva nunca se perde).
+// Valor EXATO que a cliente deve pagar agora: sinal = 50% do preço
+// cheio, sem desconto; integral = valor final já calculado (com cupom,
+// o valor do cupom; sem cupom, preço com 5% de desconto).
+async function criarPixMercadoPago(cfg, booking, origin) {
+  const partesNome = String(booking.nome || '').trim().split(/\s+/);
+  const expiraEm = new Date(Date.now() + MP_EXPIRACAO_MIN * 60 * 1000);
+  const payload = {
+    transaction_amount: money(booking.valorAgora),
+    description: booking.servico + (booking.pagamento === 'pix_sinal' ? ' — sinal de 50%' : ' — pagamento integral') + ' — Nicoly Machry',
+    payment_method_id: 'pix',
+    external_reference: booking.id,
+    notification_url: origin + '/api/mercadopago-webhook',
+    date_of_expiration: expiraEm.toISOString(),
+    payer: {
+      email: emailPagadorMP(cfg, origin),
+      first_name: partesNome[0] || 'Cliente',
+      last_name: partesNome.slice(1).join(' ') || 'Nicoly Machry',
+    },
+  };
+  try {
+    const { status, data, texto } = await mpFetch(cfg, '/v1/payments', {
+      method: 'POST',
+      headers: { 'X-Idempotency-Key': booking.id + '-' + uid() },
+      body: payload,
+    });
+    const td = data && data.point_of_interaction && data.point_of_interaction.transaction_data;
+    if (status >= 200 && status < 300 && data && data.id && td && td.qr_code) {
+      await limparErroMP();
+      return {
+        paymentId: String(data.id),
+        qrCode: td.qr_code,
+        qrCodeBase64: td.qr_code_base64 || '',
+        ticketUrl: td.ticket_url || '',
+        expiraEm: data.date_of_expiration || expiraEm.toISOString(),
+      };
+    }
+    await registrarErroMP(status >= 200 && status < 300
+      ? 'HTTP ' + status + ' — o Mercado Pago respondeu sem o QR Code'
+      : mensagemErroMP(status, data, texto));
+    return null;
+  } catch (e) {
+    await registrarErroMP('Sem resposta do Mercado Pago (' + (e && e.name === 'AbortError' ? 'tempo esgotado' : 'falha de rede') + ')');
+    return null;
+  }
+}
+// Busca um pagamento no Mercado Pago (usado pelo webhook e pela tela da
+// cliente). Devolve { status, data } ou null em falha de rede.
+async function buscarPagamentoMP(cfg, paymentId) {
+  try {
+    const { status, data } = await mpFetch(cfg, '/v1/payments/' + encodeURIComponent(String(paymentId)));
+    return { status, data };
+  } catch (e) { return null; }
+}
+// Confere se um pagamento do Mercado Pago aprova ESTA reserva: status
+// approved, external_reference igual ao id da reserva e valor igual ao
+// esperado (em centavos). Qualquer divergência = não confirma.
+function pagamentoMPConfirma(booking, data) {
+  if (!data || typeof data !== 'object') return false;
+  if (String(data.external_reference || '') !== booking.id) return false;
+  const esperadoCentavos = Math.round(money(booking.valorAgora) * 100);
+  if (Math.round(Number(data.transaction_amount || 0) * 100) !== esperadoCentavos) return false;
+  return data.status === 'approved';
+}
+async function verificarPagamentoMercadoPago(cfg, booking) {
+  if (!booking.mpPaymentId) return { confirmado: false, erro: true };
+  const r = await buscarPagamentoMP(cfg, booking.mpPaymentId);
+  if (!r || r.status < 200 || r.status >= 300 || !r.data) return { confirmado: false, erro: true };
+  return { confirmado: pagamentoMPConfirma(booking, r.data), erro: false, dados: r.data, statusPagamento: r.data.status || '' };
+}
+async function marcarPagoMercadoPago(booking, paymentId) {
+  return marcarPagoGenerico(booking, 'mercadopago', { capture_method: 'pix', mpPaymentId: paymentId || booking.mpPaymentId });
+}
+// Teste de conexão da área da Nicoly: pergunta ao Mercado Pago quem é a
+// dona do token (GET /users/me), sem criar cobrança nenhuma. Devolve o
+// apelido e o e-mail mascarado da conta — nunca o token.
+async function testarConexaoMercadoPago(cfg) {
+  try {
+    const { status, data, texto } = await mpFetch(cfg, '/users/me');
+    if (status >= 200 && status < 300 && data && data.id) {
+      await limparErroMP();
+      const email = String(data.email || '');
+      const emailMascarado = email.includes('@') ? email[0] + '•••@' + email.split('@')[1] : '';
+      return { sucesso: true, apelido: String(data.nickname || ''), emailMascarado, erro: '' };
+    }
+    const erro = mensagemErroMP(status, data, texto);
+    await registrarErroMP(erro);
+    return { sucesso: false, apelido: '', emailMascarado: '', erro };
+  } catch (e) {
+    const erro = 'Sem resposta do Mercado Pago (' + (e && e.name === 'AbortError' ? 'tempo esgotado' : 'falha de rede') + ')';
+    await registrarErroMP(erro);
+    return { sucesso: false, apelido: '', emailMascarado: '', erro };
+  }
+}
+function originFromReq(req) {
+  const host = (req.headers && (req.headers['x-forwarded-host'] || req.headers.host)) || '';
+  const proto = (req.headers && req.headers['x-forwarded-proto']) || 'https';
+  return host ? proto + '://' + host : 'https://agendamento-nicoly-machry.vercel.app';
+}
+
+module.exports = { kv, DEFAULT_CONFIG, DEFAULT_SCHEDULE, SERVICES_SEED, SLOTS, SLOT_HOURS, uid, money, todayStr, cuiabaTodayStr, cuiabaNowStr, normalizarHorarios, normalizarSchedule, normalizarExcecoes, validarSchedule, validarExcecao, horariosDoDia, textoHorarios, textoDiasFechados, normalizarCodigoCupom, normalizarCupons, validarCupomInput, percentualCupomPara, usosDoCupom, cuponsComUsos, salvarCupons, avaliarCupom, validarCupomParaReserva, consumirUsoCupom, devolverUsoCupom, calcularValores, identidadeCliente, somarDias, slotsOcupadosVisita, liberarSlotsReserva, minutosDoHorario, horarioDeMinutos, DURACAO_VISITA_SIMPLES, cuiabaDataExtenso, monthKey, normName, normPhone, parseDate, send, readBody, getConfig, setConfig, listServices, getService, getBooking, listBookings, saveBooking, listBlockedDates, isBlockedDate, blockDate, unblockDate, adminHasPassword, adminCreatePassword, adminLogin, adminAutenticado, adminLogout, authFromReq, createCalendarEvent, vapidConfigured, listPushSubs, savePushSub, removePushSub, sendPushToAll, notifyBooking, PAGAMENTO_LABEL, valorRecebido, statusPagamento, dashboardData, infiniteTagLimpa, infiniteConfigurado, criarLinkInfinitePay, testarConexaoInfinitePay, verificarPagamentoInfinitePay, marcarPagoInfinitePay, mpConfigurado, criarPixMercadoPago, buscarPagamentoMP, pagamentoMPConfirma, verificarPagamentoMercadoPago, marcarPagoMercadoPago, testarConexaoMercadoPago, originFromReq };
