@@ -1,24 +1,24 @@
 {
-  "background_color": "#f7efe3",
+  "background_color": "#4d0d18",
   "description": "Área privada da Nicoly Machry — agendamentos, clientes e notificações de novas reservas.",
   "display": "standalone",
   "icons": [
     {
       "purpose": "any",
       "sizes": "192x192",
-      "src": "/icons/icon-192.png?v=1",
+      "src": "/icons/icon-192.png?v=2",
       "type": "image/png"
     },
     {
       "purpose": "any",
       "sizes": "512x512",
-      "src": "/icons/icon-512.png?v=1",
+      "src": "/icons/icon-512.png?v=2",
       "type": "image/png"
     },
     {
       "purpose": "maskable",
       "sizes": "512x512",
-      "src": "/icons/icon-512.png?v=1",
+      "src": "/icons/icon-512.png?v=2",
       "type": "image/png"
     }
   ],

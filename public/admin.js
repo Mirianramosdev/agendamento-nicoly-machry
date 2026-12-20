@@ -565,7 +565,7 @@ function setupNotificacoes() {
       return;
     }
     try {
-      const reg = await navigator.serviceWorker.register('/sw.js');
+      const reg = await navigator.serviceWorker.register('/sw.js?v=2');
       const vk = await fetch('/api/push?action=vapid-public-key').then((r) => r.json());
       if (!vk.ok) { msg.textContent = vk.error || 'Notificações ainda não configuradas no servidor. Faltam as chaves VAPID nas variáveis de ambiente da Vercel.'; return; }
       const perm = await Notification.requestPermission();

@@ -8,18 +8,25 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Nicoly Machry">
-<link rel="manifest" href="/manifest.json">
-<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=1">
+<link rel="manifest" href="/manifest.json?v=2">
+<link rel="icon" href="/favicon.ico?v=2" sizes="any">
+<link rel="icon" type="image/png" href="/favicon.png?v=2">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=2">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Agendamento — Nicoly Machry">
+<meta property="og:description" content="Agende seu horário com Nicoly Machry — Transformando unhas em arte!">
+<meta property="og:image" content="https://agendamento-nicoly-machry.vercel.app/og-image.jpg?v=2">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://agendamento-nicoly-machry.vercel.app/og-image.jpg?v=2">
 <title>Agendamento — Nicoly Machry</title>
 <meta name="description" content="Agende seu horário com Nicoly Machry — Transformando unhas em arte! Escolha o procedimento, o dia e o horário.">
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/style.css?v=2">
 </head>
 <body>
 <header class="top">
-  <div class="logo logo-placeholder" role="img" aria-label="Nicoly Machry — Transformando unhas em arte!">
-    <span class="logo-nome">Nicoly Machry</span>
+  <div class="logo">
+    <img class="logo-img" src="/logo.png?v=2" alt="Logomarca Nicoly Machry — Nail Designer" width="1600" height="749">
     <span class="logo-slogan">Transformando unhas em arte!</span>
-    <!-- Logomarca definitiva entra aqui depois (substituir este bloco por <img class="logo-img" src="/logo.png" alt="Logomarca Nicoly Machry">) -->
   </div>
   <p class="intro">Escolha o serviço, o dia e o horário que combinam com você. A confirmação é automática aqui no site — é rapidinho.</p>
   <div class="info-row" aria-label="Informações do estúdio">
@@ -149,6 +156,6 @@
 </div></div>
 
 <script src="/client.js"></script>
-<script>if ('serviceWorker' in navigator) { window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {})); }</script>
+<script>if ('serviceWorker' in navigator) { window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js?v=2').catch(() => {})); }</script>
 </body>
 </html>
